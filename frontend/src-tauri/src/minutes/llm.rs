@@ -248,10 +248,14 @@ pub async fn summarize(
     template: &MinutesTemplate,
 ) -> Result<(MinutesDraft, Option<(u32, u32)>), String> {
     let (raw, usage) = call_llm(params, &step2_prompt(corrected_text, template)).await?;
-    let draft = parse_step2_json(&raw)
+    let mut draft = parse_step2_json(&raw)
         .ok_or_else(|| "纪要总结返回内容无法解析为 JSON".to_string())?;
     if is_schema_echo(&draft) {
         return Err("大模型只返回了示例结构，请重试".to_string());
+    }
+    // 培训模板：讲师自问自答不是学员提问，丢弃；asker 为空（无法确定）保留。
+    if template.id == crate::minutes::templates::TRAINING_ID {
+        retain_student_qa(&mut draft.qa);
     }
     Ok((draft, usage))
 }
@@ -320,6 +324,11 @@ fn parse_quiz_response(raw: &str) -> Vec<QuizItem> {
     filter_quiz(quiz)
 }
 
+/// 培训模板：只保留学员提问，丢弃讲师自问自答；asker 为空时无法判定，保留。
+fn retain_student_qa(qa: &mut Vec<QaPair>) {
+    qa.retain(|pair| !pair.asker.trim().starts_with("讲师"));
+}
+
 /// 确定性过滤：空题/答案、问答相同、重复题目；不足 3 题整体丢弃（宁缺毋滥）。
 fn filter_quiz(items: Vec<QuizItem>) -> Vec<QuizItem> {
     let mut seen = std::collections::HashSet::new();
@@ -360,11 +369,17 @@ fn step2_prompt(corrected_text: &str, template: &MinutesTemplate) -> String {
             "\n**培训模板字段要求**：\n\
              - 学习目标（objectives）：≤5 条；\n\
              - 知识点（knowledge_points）：≤12 条，按概念层级组织，每个知识点给定义、原理、\
-             公式（含单位）、例子、常见误区、原文引用（quote 必填，取原文一句）；\n\
+             公式（含单位）、例子、常见误区、原文引用（quote 必填，取原文中最能支撑该知识点的一句，\
+             长度 ≤60 字，不受上文 15 字复述限制；若该句有明显语音识别错字，可修正错别字，\
+             但不得改写句意）；\n\
              - 术语表（glossary）：≤15 条；\n\
-             - 课堂问答（qa）：≤10 条，question 与 answer 成对，尽量记录提问人与时间；\n\
+             - 课堂问答（qa）：≤10 条，只记录学员提出的问题（asker 必须是学员角色名，如「学员1」）；\
+             讲师的自问自答、设问不记录；无法确定提问人时 asker 留空；question 与 answer 成对，\
+             尽量记录时间；\n\
              - 自测题（quiz）：输出空数组，稍后单独生成；\n\
-             - 课后作业（assignments）：≤6 条。\n",
+             - 课后作业（assignments）：≤6 条；\n\
+             - decisions、topics、risks、open_issues、next_meeting 一律输出空数组或 null，\
+             本次只产出课程类字段。\n",
         );
     } else if !template.custom_sections.is_empty() {
         prompt.push_str(
@@ -874,8 +889,51 @@ mod tests {
         assert!(prompt.contains("学习目标（objectives）：≤5 条"));
         assert!(prompt.contains("课后作业（assignments）：≤6 条"));
         assert!(prompt.contains("quote 必填"));
+        assert!(prompt.contains("≤60 字"));
+        assert!(prompt.contains("只记录学员提出的问题"));
+        assert!(prompt.contains("讲师的自问自答、设问不记录"));
+        assert!(prompt.contains(
+            "decisions、topics、risks、open_issues、next_meeting 一律输出空数组或 null"
+        ));
         assert!(!prompt.contains("自定义章节"), "培训模板不再走 custom_sections");
-        assert!(!prompt.contains("一律输出空数组"), "培训模板不要求新字段为空");
+        // 培训模板不要求课程类字段为空，只要求会议类字段为空
+        assert!(!prompt.contains(
+            "objectives、knowledge_points、glossary、qa、quiz、assignments 一律输出空数组"
+        ));
+    }
+
+    #[test]
+    fn training_qa_keeps_only_student_questions() {
+        let mut qa = vec![
+            QaPair {
+                question: "开关频率怎么定？".into(),
+                answer: "看损耗".into(),
+                asker: "学员1".into(),
+                at: "00:12:30".into(),
+            },
+            QaPair {
+                question: "对吧？".into(),
+                answer: "对".into(),
+                asker: "讲师".into(),
+                at: String::new(),
+            },
+            QaPair {
+                question: "这个呢？".into(),
+                answer: "这样".into(),
+                asker: " 讲师1".into(),
+                at: String::new(),
+            },
+            QaPair {
+                question: "谁问的？".into(),
+                answer: "不清楚".into(),
+                asker: String::new(),
+                at: String::new(),
+            },
+        ];
+        retain_student_qa(&mut qa);
+        assert_eq!(qa.len(), 2);
+        assert_eq!(qa[0].asker, "学员1");
+        assert!(qa[1].asker.is_empty());
     }
 
     #[test]
