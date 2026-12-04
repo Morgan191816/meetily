@@ -82,12 +82,19 @@ pub struct CustomSection {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct KnowledgePoint {
+    #[serde(alias = "标题", alias = "名称")]
     pub title: String,
+    #[serde(alias = "定义")]
     pub definition: String,
+    #[serde(alias = "原理")]
     pub principle: String,
+    #[serde(alias = "公式")]
     pub formula: String,
+    #[serde(alias = "例子", alias = "示例")]
     pub example: String,
+    #[serde(alias = "误区", alias = "常见误区")]
     pub pitfall: String,
+    #[serde(alias = "原文", alias = "引用")]
     pub quote: String,
 }
 
@@ -102,7 +109,9 @@ impl KnowledgePoint {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct GlossaryEntry {
+    #[serde(alias = "术语")]
     pub term: String,
+    #[serde(alias = "说明", alias = "解释", alias = "含义")]
     pub meaning: String,
 }
 
@@ -110,9 +119,13 @@ pub struct GlossaryEntry {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QaPair {
+    #[serde(alias = "问题", alias = "提问")]
     pub question: String,
+    #[serde(alias = "回答", alias = "答案")]
     pub answer: String,
+    #[serde(alias = "提问人", alias = "提问者")]
     pub asker: String,
+    #[serde(alias = "时间", alias = "时间戳")]
     pub at: String,
 }
 
@@ -120,8 +133,11 @@ pub struct QaPair {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct QuizItem {
+    #[serde(alias = "题目", alias = "问题")]
     pub question: String,
+    #[serde(alias = "答案")]
     pub answer: String,
+    #[serde(alias = "解析", alias = "说明")]
     pub explanation: String,
 }
 
@@ -491,15 +507,15 @@ fn parse_knowledge_points(obj: &Map<String, Value>) -> Vec<KnowledgePoint> {
                 .iter()
                 .filter_map(|item| {
                     let point = item.as_object()?;
-                    let title = first_str(point, &["title", "标题"]);
+                    let title = first_str(point, &["title", "标题", "名称"]);
                     (!title.is_empty()).then(|| KnowledgePoint {
                         title,
-                        definition: map_str(point, "definition"),
-                        principle: map_str(point, "principle"),
-                        formula: map_str(point, "formula"),
-                        example: map_str(point, "example"),
-                        pitfall: map_str(point, "pitfall"),
-                        quote: map_str(point, "quote"),
+                        definition: first_str(point, &["definition", "定义"]),
+                        principle: first_str(point, &["principle", "原理"]),
+                        formula: first_str(point, &["formula", "公式"]),
+                        example: first_str(point, &["example", "例子", "示例"]),
+                        pitfall: first_str(point, &["pitfall", "误区", "常见误区"]),
+                        quote: first_str(point, &["quote", "原文", "引用"]),
                     })
                 })
                 .collect()
@@ -518,7 +534,7 @@ fn parse_glossary(obj: &Map<String, Value>) -> Vec<GlossaryEntry> {
                     let term = first_str(entry, &["term", "术语"]);
                     (!term.is_empty()).then(|| GlossaryEntry {
                         term,
-                        meaning: first_str(entry, &["meaning", "说明", "释义"]),
+                        meaning: first_str(entry, &["meaning", "说明", "解释", "含义", "释义"]),
                     })
                 })
                 .collect()
@@ -539,8 +555,8 @@ fn parse_qa(obj: &Map<String, Value>) -> Vec<QaPair> {
                     (!question.is_empty() && !answer.is_empty()).then(|| QaPair {
                         question,
                         answer,
-                        asker: first_str(pair, &["asker", "提问人"]),
-                        at: first_str(pair, &["at", "时间"]),
+                        asker: first_str(pair, &["asker", "提问人", "提问者"]),
+                        at: first_str(pair, &["at", "时间", "时间戳"]),
                     })
                 })
                 .collect()
@@ -560,7 +576,7 @@ fn parse_quiz(obj: &Map<String, Value>) -> Vec<QuizItem> {
                     (!question.is_empty()).then(|| QuizItem {
                         question,
                         answer: first_str(quiz, &["answer", "答案"]),
-                        explanation: first_str(quiz, &["explanation", "解析"]),
+                        explanation: first_str(quiz, &["explanation", "解析", "说明"]),
                     })
                 })
                 .collect()
@@ -1118,6 +1134,61 @@ mod tests {
         assert_eq!(parsed.len(), 3);
         assert_eq!(parsed[0].question, "梯度方向是？");
         assert_eq!(parsed[2].question, "正则化作用？");
+    }
+
+    #[test]
+    fn new_structures_accept_chinese_keys() {
+        // 模型常返回中文键；整项丢弃会让自测题变成 0
+        let raw = r#"[
+            {"题目": "梯度方向是？", "答案": "负梯度", "解析": "下降最快"},
+            {"题目": "学习率过大怎么办？", "答案": "减小学习率"},
+            {"题目": "正则化作用？", "答案": "抑制过拟合"}
+        ]"#;
+        let parsed = parse_quiz_response(raw);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].question, "梯度方向是？");
+        assert_eq!(parsed[0].answer, "负梯度");
+        assert_eq!(parsed[0].explanation, "下降最快");
+
+        let point: KnowledgePoint = serde_json::from_value(serde_json::json!({
+            "标题": "梯度下降",
+            "定义": "沿负梯度迭代",
+            "原理": "一阶优化",
+            "公式": "θ=θ-η∇L",
+            "例子": "线性回归",
+            "常见误区": "步长过大",
+            "原文": "沿负梯度走"
+        }))
+        .unwrap();
+        assert_eq!(point.title, "梯度下降");
+        assert_eq!(point.definition, "沿负梯度迭代");
+        assert_eq!(point.pitfall, "步长过大");
+        assert_eq!(point.quote, "沿负梯度走");
+
+        // step2 手工解析路径同样认中文键
+        let draft = parse_step2_json(
+            r#"{"知识点":[{"标题":"梯度下降","定义":"沿负梯度迭代","常见误区":"步长过大"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(draft.knowledge_points[0].definition, "沿负梯度迭代");
+        assert_eq!(draft.knowledge_points[0].pitfall, "步长过大");
+
+        let qa: QaPair = serde_json::from_value(serde_json::json!({
+            "问题": "学习率太大怎么办？",
+            "回答": "减小学习率",
+            "提问者": "学员1",
+            "时间戳": "00:12:30"
+        }))
+        .unwrap();
+        assert_eq!(qa.question, "学习率太大怎么办？");
+        assert_eq!(qa.answer, "减小学习率");
+        assert_eq!(qa.asker, "学员1");
+        assert_eq!(qa.at, "00:12:30");
+
+        let term: GlossaryEntry =
+            serde_json::from_value(serde_json::json!({"术语": "学习率", "含义": "步长"})).unwrap();
+        assert_eq!(term.term, "学习率");
+        assert_eq!(term.meaning, "步长");
     }
 
     #[test]
