@@ -369,9 +369,9 @@ fn step2_prompt(corrected_text: &str, template: &MinutesTemplate) -> String {
             "\n**培训模板字段要求**：\n\
              - 学习目标（objectives）：≤5 条；\n\
              - 知识点（knowledge_points）：≤12 条，按概念层级组织，每个知识点给定义、原理、\
-             公式（含单位）、例子、常见误区、原文引用（quote 必填，取原文中最能支撑该知识点的一句，\
-             长度 ≤60 字，不受上文 15 字复述限制；若该句有明显语音识别错字，可修正错别字，\
-             但不得改写句意）；\n\
+             公式（含单位）、例子、常见误区、原文引用（quote 取原文中最能支撑该知识点、且语义\
+             可读的一句，≤60 字，不受上文 15 字复述限制；可修正明显识别错字，但不得改写句意；\
+             若原文中没有语义可读的句子，quote 留空字符串，不要硬凑）；\n\
              - 术语表（glossary）：≤15 条；\n\
              - 课堂问答（qa）：≤10 条，只记录学员提出的问题（asker 必须是学员角色名，如「学员1」）；\
              讲师的自问自答、设问不记录；无法确定提问人时 asker 留空；question 与 answer 成对，\
@@ -888,7 +888,8 @@ mod tests {
         assert!(prompt.contains("术语表（glossary）：≤15 条"));
         assert!(prompt.contains("学习目标（objectives）：≤5 条"));
         assert!(prompt.contains("课后作业（assignments）：≤6 条"));
-        assert!(prompt.contains("quote 必填"));
+        assert!(prompt.contains("语义可读"));
+        assert!(prompt.contains("quote 留空字符串"));
         assert!(prompt.contains("≤60 字"));
         assert!(prompt.contains("只记录学员提出的问题"));
         assert!(prompt.contains("讲师的自问自答、设问不记录"));
