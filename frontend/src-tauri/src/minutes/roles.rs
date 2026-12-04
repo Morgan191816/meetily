@@ -4,10 +4,11 @@
 
 use std::collections::HashMap;
 
-/// 同一人常被分离器拆成多个簇，累计时长达到最大者一半的都算讲师（可多个）。
-const LECTURER_RATIO: f64 = 0.5;
+/// 容忍分离器把同一主讲拆成多簇：达到最大者 60% 的都算讲师（可多个）。
+/// 0.6 是经验值：真实培训中主讲两簇为 65%，发言很多的学员约 51%，可据此分开。
+const LECTURER_RATIO: f64 = 0.6;
 
-/// 按累计发言时长推断角色：达到最大者一半的均为讲师，其余前 5 名=学员1..5，余下=其他。
+/// 按累计发言时长推断角色：达到最大者 60% 的均为讲师，其余前 5 名=学员1..5，余下=其他。
 ///
 /// `rows` 为 `(speaker, 累计秒数)`，可含重复 speaker（先聚合）；时长并列时按出现顺序。
 /// 时长为 0 或负数的说话人也映射为「其他」。
@@ -106,9 +107,9 @@ mod tests {
         ]);
         assert_eq!(roles["SPEAKER_00"], "讲师");
         assert_eq!(roles["SPEAKER_14"], "讲师");
-        // 824/1610 ≈ 51.2%，同样越过 50% 门槛
-        assert_eq!(roles["SPEAKER_01"], "讲师");
-        assert_eq!(roles["SPEAKER_02"], "学员1");
+        // 824/1610 ≈ 51.2%，是发言很多的学员而非主讲簇
+        assert_eq!(roles["SPEAKER_01"], "学员1");
+        assert_eq!(roles["SPEAKER_02"], "学员2");
     }
 
     #[test]
@@ -122,13 +123,23 @@ mod tests {
     }
 
     #[test]
-    fn exactly_half_of_max_is_lecturer() {
+    fn exactly_sixty_percent_of_max_is_lecturer() {
         let roles = infer_roles(&[
             ("SPEAKER_00".to_string(), 5000.0),
-            ("SPEAKER_01".to_string(), 2500.0),
+            ("SPEAKER_01".to_string(), 3000.0),
         ]);
         assert_eq!(roles["SPEAKER_00"], "讲师");
         assert_eq!(roles["SPEAKER_01"], "讲师");
+    }
+
+    #[test]
+    fn fifty_nine_percent_of_max_is_student() {
+        let roles = infer_roles(&[
+            ("SPEAKER_00".to_string(), 5000.0),
+            ("SPEAKER_01".to_string(), 2950.0),
+        ]);
+        assert_eq!(roles["SPEAKER_00"], "讲师");
+        assert_eq!(roles["SPEAKER_01"], "学员1");
     }
 
     #[test]
