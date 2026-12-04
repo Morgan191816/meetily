@@ -10,6 +10,7 @@ pub mod names;
 pub mod orchestrator;
 pub mod quality;
 pub mod render;
+pub mod roles;
 pub mod roster;
 pub mod templates;
 pub mod traceability;

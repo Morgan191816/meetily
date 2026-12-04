@@ -21,6 +21,7 @@ use crate::minutes::llm::{MinutesDraft, TaskItem};
 use crate::minutes::orchestrator::{
     run_minutes_with_progress, MinutesInput, MinutesLlm, MinutesOutput,
 };
+use crate::minutes::roles::infer_roles;
 use crate::minutes::templates;
 use crate::state::AppState;
 use crate::summary::CustomOpenAIConfig;
@@ -105,13 +106,12 @@ pub async fn api_generate_minutes<R: Runtime>(
         .map_err(|error| format!("加载会议元数据失败：{error}"))?
         .ok_or_else(|| format!("未找到会议：{meeting_id}"))?;
 
-    let transcript = load_transcript_text(pool, &meeting_id).await?;
+    let template = resolve_template(pool, template_id.as_deref()).await?;
+    let transcript = load_transcript_text(pool, &meeting_id, template.id).await?;
     let config = SettingsRepository::get_custom_openai_config(pool)
         .await
         .map_err(|error| format!("读取大模型配置失败：{error}"))?
         .ok_or_else(|| "尚未配置自定义大模型，无法生成纪要".to_string())?;
-
-    let template = resolve_template(pool, template_id.as_deref()).await?;
 
     let folder = meeting.folder_path.as_deref().map(Path::new);
     let metadata = folder.map(read_meeting_metadata).unwrap_or_default();
@@ -541,28 +541,68 @@ fn validate_export_id(meeting_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// 一行逐字稿：`[MM:SS] 姓名：内容`，无显示名时用 `说话人 N`，无 speaker 时只有内容。
-fn compose_line(stamp: &str, speaker: Option<(&str, Option<&str>)>, text: &str) -> String {
+/// 一行逐字稿：`[MM:SS] 姓名：内容`；无显示名时用角色名（培训模板）或 `说话人 N`，无 speaker 时只有内容。
+fn compose_line(
+    stamp: &str,
+    speaker: Option<(&str, Option<&str>)>,
+    role: Option<&str>,
+    text: &str,
+) -> String {
     let speaker = match speaker {
         Some((_, Some(name))) if !name.trim().is_empty() => format!("{}：", name.trim()),
-        Some((label, _)) if !label.trim().is_empty() => {
-            let index = label
-                .trim()
-                .strip_prefix("SPEAKER_")
-                .and_then(|n| n.parse::<usize>().ok())
-                .unwrap_or(0);
-            format!("说话人 {}：", index + 1)
-        }
+        Some((label, _)) if !label.trim().is_empty() => match role {
+            Some(role) => format!("{role}："),
+            None => {
+                let index = label
+                    .trim()
+                    .strip_prefix("SPEAKER_")
+                    .and_then(|n| n.parse::<usize>().ok())
+                    .unwrap_or(0);
+                format!("说话人 {}：", index + 1)
+            }
+        },
         _ => String::new(),
     };
     format!("{stamp} {speaker}{text}")
+}
+
+/// 培训模板的角色映射：按累计发言时长把说话人标签归并为讲师/学员/其他。
+///
+/// `ORDER BY MIN(rowid)` 保证并列时长按首次出现顺序，角色分配稳定。
+async fn load_speaker_roles(
+    pool: &SqlitePool,
+    meeting_id: &str,
+) -> Result<HashMap<String, String>, String> {
+    let rows = sqlx::query_as::<_, (String, f64)>(
+        "SELECT speaker, SUM(COALESCE(audio_end_time, 0) - COALESCE(audio_start_time, 0))
+         FROM transcripts
+         WHERE meeting_id = ? AND speaker IS NOT NULL
+         GROUP BY speaker
+         ORDER BY MIN(rowid)",
+    )
+    .bind(meeting_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| format!("读取说话人发言时长失败：{error}"))?;
+    Ok(infer_roles(&rows))
 }
 
 /// 逐字稿按录音顺序拼接；空则视为不可生成。
 ///
 /// 格式对齐旧摘要管线（已删除）的 `buildSummaryTranscriptPayload`：
 /// 秒数取 `audio_start_time` 向下取整，缺失时退回 `timestamp` 列。
-async fn load_transcript_text(pool: &SqlitePool, meeting_id: &str) -> Result<String, String> {
+/// 培训模板把 `说话人 N` 换成角色名（讲师/学员N/其他），其他模板保持原样。
+async fn load_transcript_text(
+    pool: &SqlitePool,
+    meeting_id: &str,
+    template_id: &str,
+) -> Result<String, String> {
+    let roles = if template_id == templates::TRAINING_ID {
+        load_speaker_roles(pool, meeting_id).await?
+    } else {
+        HashMap::new()
+    };
+
     let segments = sqlx::query_as::<_, (String, Option<f64>, String, Option<String>, Option<String>)>(
         "SELECT t.transcript, t.audio_start_time, t.timestamp, t.speaker, s.display_name
          FROM transcripts t
@@ -589,10 +629,14 @@ async fn load_transcript_text(pool: &SqlitePool, meeting_id: &str) -> Result<Str
                 }
                 None => timestamp,
             };
+            let role = speaker
+                .as_deref()
+                .and_then(|label| roles.get(label))
+                .map(String::as_str);
             let speaker = speaker
                 .as_deref()
                 .map(|label| (label, display_name.as_deref()));
-            Some(compose_line(&stamp, speaker, segment))
+            Some(compose_line(&stamp, speaker, role, segment))
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -656,33 +700,111 @@ mod tests {
     #[test]
     fn compose_line_attributes_speaker() {
         assert_eq!(
-            compose_line("[01:05]", Some(("SPEAKER_00", Some("曹磊"))), "确认预算"),
+            compose_line("[01:05]", Some(("SPEAKER_00", Some("曹磊"))), None, "确认预算"),
             "[01:05] 曹磊：确认预算"
         );
         assert_eq!(
-            compose_line("[01:05]", Some(("SPEAKER_01", None)), "确认预算"),
+            compose_line("[01:05]", Some(("SPEAKER_01", None)), None, "确认预算"),
             "[01:05] 说话人 2：确认预算"
         );
         assert_eq!(
-            compose_line("[01:05]", None, "确认预算"),
+            compose_line("[01:05]", None, None, "确认预算"),
             "[01:05] 确认预算"
+        );
+    }
+
+    #[test]
+    fn compose_line_prefers_role_over_speaker_index() {
+        assert_eq!(
+            compose_line("[01:05]", Some(("SPEAKER_01", None)), Some("学员1"), "确认预算"),
+            "[01:05] 学员1：确认预算"
         );
     }
 
     #[test]
     fn compose_line_treats_blank_speaker_as_absent() {
         assert_eq!(
-            compose_line("[01:05]", Some(("SPEAKER_00", Some("  "))), "确认预算"),
+            compose_line("[01:05]", Some(("SPEAKER_00", Some("  "))), None, "确认预算"),
             "[01:05] 说话人 1：确认预算"
         );
         assert_eq!(
-            compose_line("[01:05]", Some(("", None)), "确认预算"),
+            compose_line("[01:05]", Some(("", None)), None, "确认预算"),
             "[01:05] 确认预算"
         );
         assert_eq!(
-            compose_line("[01:05]", Some(("   ", Some(""))), "确认预算"),
+            compose_line("[01:05]", Some(("   ", Some(""))), None, "确认预算"),
             "[01:05] 确认预算"
         );
+    }
+
+    async fn transcript_pool() -> SqlitePool {
+        let pool = SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::query(
+            "CREATE TABLE transcripts (
+                id TEXT PRIMARY KEY,
+                meeting_id TEXT NOT NULL,
+                transcript TEXT NOT NULL,
+                timestamp TEXT NOT NULL,
+                audio_start_time REAL,
+                audio_end_time REAL,
+                speaker TEXT
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE meeting_speakers (
+                meeting_id TEXT NOT NULL,
+                label TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (meeting_id, label)
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (id, start, end, speaker, transcript) in [
+            ("t1", 0.0, 100.0, "SPEAKER_00", "课程开始"),
+            ("t2", 100.0, 110.0, "SPEAKER_01", "我有一个问题"),
+        ] {
+            sqlx::query(
+                "INSERT INTO transcripts
+                    (id, meeting_id, transcript, timestamp, audio_start_time, audio_end_time, speaker)
+                 VALUES (?, 'meeting-a', ?, '00:00', ?, ?, ?)",
+            )
+            .bind(id)
+            .bind(transcript)
+            .bind(start)
+            .bind(end)
+            .bind(speaker)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        pool
+    }
+
+    #[tokio::test]
+    async fn training_transcript_uses_roles() {
+        let pool = transcript_pool().await;
+        let text = load_transcript_text(&pool, "meeting-a", templates::TRAINING_ID)
+            .await
+            .unwrap();
+        assert!(text.contains("讲师：课程开始"), "{text}");
+        assert!(text.contains("学员1：我有一个问题"), "{text}");
+        assert!(!text.contains("说话人"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn general_transcript_keeps_speaker_labels() {
+        let pool = transcript_pool().await;
+        let text = load_transcript_text(&pool, "meeting-a", templates::DEFAULT_ID)
+            .await
+            .unwrap();
+        assert!(text.contains("说话人 1：课程开始"), "{text}");
+        assert!(text.contains("说话人 2：我有一个问题"), "{text}");
     }
 
     #[test]
