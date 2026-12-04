@@ -527,8 +527,12 @@ fn is_schema_echo(draft: &MinutesDraft) -> bool {
 /// 新增数组全部是 schema 占位值（且至少一个非空）时，同样视为回显。
 fn new_fields_echo_schema(draft: &MinutesDraft) -> bool {
     let checks = [
-        (!draft.objectives.is_empty())
-            .then(|| draft.objectives.iter().all(|item| item == PLACEHOLDER_OBJECTIVE)),
+        (!draft.objectives.is_empty()).then(|| {
+            draft
+                .objectives
+                .iter()
+                .all(|item| item.as_str() == PLACEHOLDER_OBJECTIVE)
+        }),
         (!draft.knowledge_points.is_empty()).then(|| {
             draft
                 .knowledge_points
@@ -541,8 +545,12 @@ fn new_fields_echo_schema(draft: &MinutesDraft) -> bool {
             .then(|| draft.qa.iter().all(|pair| pair.question == PLACEHOLDER_QUESTION)),
         (!draft.quiz.is_empty())
             .then(|| draft.quiz.iter().all(|item| item.question == PLACEHOLDER_QUIZ_QUESTION)),
-        (!draft.assignments.is_empty())
-            .then(|| draft.assignments.iter().all(|item| item == PLACEHOLDER_ASSIGNMENT)),
+        (!draft.assignments.is_empty()).then(|| {
+            draft
+                .assignments
+                .iter()
+                .all(|item| item.as_str() == PLACEHOLDER_ASSIGNMENT)
+        }),
     ];
     let present: Vec<bool> = checks.into_iter().flatten().collect();
     !present.is_empty() && present.iter().all(|flag| *flag)
