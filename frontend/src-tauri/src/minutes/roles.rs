@@ -4,7 +4,10 @@
 
 use std::collections::HashMap;
 
-/// 按累计发言时长推断角色：最长者=讲师，其后前 5 名=学员1..5，其余=其他。
+/// 同一人常被分离器拆成多个簇，累计时长达到最大者一半的都算讲师（可多个）。
+const LECTURER_RATIO: f64 = 0.5;
+
+/// 按累计发言时长推断角色：达到最大者一半的均为讲师，其余前 5 名=学员1..5，余下=其他。
 ///
 /// `rows` 为 `(speaker, 累计秒数)`，可含重复 speaker（先聚合）；时长并列时按出现顺序。
 /// 时长为 0 或负数的说话人也映射为「其他」。
@@ -27,15 +30,23 @@ pub fn infer_roles(rows: &[(String, f64)]) -> HashMap<String, String> {
         .collect();
     ranked.sort_by(|left, right| right.1.total_cmp(&left.1));
 
+    let lecturer_floor = ranked
+        .first()
+        .map_or(0.0, |(_, seconds)| *seconds * LECTURER_RATIO);
+
     let mut roles: HashMap<String, String> = order
         .into_iter()
         .map(|speaker| (speaker, "其他".to_string()))
         .collect();
-    for (index, (speaker, _)) in ranked.into_iter().enumerate() {
-        let role = match index {
-            0 => "讲师".to_string(),
-            1..=5 => format!("学员{index}"),
-            _ => break,
+    let mut student_index = 0;
+    for (speaker, seconds) in ranked {
+        let role = if seconds >= lecturer_floor {
+            "讲师".to_string()
+        } else if student_index < 5 {
+            student_index += 1;
+            format!("学员{student_index}")
+        } else {
+            break;
         };
         roles.insert(speaker, role);
     }
@@ -82,6 +93,42 @@ mod tests {
         for index in 6..45 {
             assert_eq!(roles[&format!("SPEAKER_{index:02}")], "其他");
         }
+    }
+
+    #[test]
+    fn split_lecturer_clusters_are_all_lecturers() {
+        // 真实培训：主讲被拆成两簇（1610s 与 1045s，占最大者 65%）
+        let roles = infer_roles(&[
+            ("SPEAKER_00".to_string(), 1610.0),
+            ("SPEAKER_14".to_string(), 1045.0),
+            ("SPEAKER_01".to_string(), 824.0),
+            ("SPEAKER_02".to_string(), 10.0),
+        ]);
+        assert_eq!(roles["SPEAKER_00"], "讲师");
+        assert_eq!(roles["SPEAKER_14"], "讲师");
+        // 824/1610 ≈ 51.2%，同样越过 50% 门槛
+        assert_eq!(roles["SPEAKER_01"], "讲师");
+        assert_eq!(roles["SPEAKER_02"], "学员1");
+    }
+
+    #[test]
+    fn single_dominant_speaker_is_the_only_lecturer() {
+        let roles = infer_roles(&[
+            ("SPEAKER_00".to_string(), 5000.0),
+            ("SPEAKER_01".to_string(), 100.0),
+        ]);
+        assert_eq!(roles["SPEAKER_00"], "讲师");
+        assert_eq!(roles["SPEAKER_01"], "学员1");
+    }
+
+    #[test]
+    fn exactly_half_of_max_is_lecturer() {
+        let roles = infer_roles(&[
+            ("SPEAKER_00".to_string(), 5000.0),
+            ("SPEAKER_01".to_string(), 2500.0),
+        ]);
+        assert_eq!(roles["SPEAKER_00"], "讲师");
+        assert_eq!(roles["SPEAKER_01"], "讲师");
     }
 
     #[test]
