@@ -7,12 +7,16 @@
 use pulldown_cmark::{html, Event, Options, Parser, Tag, TagEnd};
 
 /// 溯源标记降噪：只改 HTML 渲染结果，Markdown 源保持原样。
-const TRACEABILITY_MARKERS: [(&str, &str); 3] = [
+const TRACEABILITY_MARKERS: [(&str, &str); 4] = [
     ("〔已溯源〕", ""),
     ("〔推论〕", r#"<sup class="tag tag-inferred">推论</sup>"#),
     (
         "〔待核实〕",
         r#"<sup class="tag tag-unverified">待核实</sup>"#,
+    ),
+    (
+        "〔原文未提及〕",
+        r#"<sup class="tag tag-unverified">原文未提及</sup>"#,
     ),
 ];
 
