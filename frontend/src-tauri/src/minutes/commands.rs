@@ -70,6 +70,23 @@ impl MinutesLlm for ReqwestMinutesLlm {
         )
         .await
     }
+
+    async fn extract_quiz(
+        &self,
+        knowledge_points: &[crate::minutes::llm::KnowledgePoint],
+        corrected_text: &str,
+    ) -> Result<Vec<crate::minutes::llm::QuizItem>, String> {
+        crate::minutes::llm::extract_quiz(
+            &crate::minutes::llm::LlmParams {
+                client: &self.client,
+                config: &self.config,
+                cancel: Some(&self.cancel),
+            },
+            knowledge_points,
+            corrected_text,
+        )
+        .await
+    }
 }
 
 #[derive(Debug, Serialize)]

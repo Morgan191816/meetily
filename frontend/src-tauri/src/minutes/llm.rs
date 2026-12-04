@@ -254,6 +254,75 @@ pub async fn extract_tasks(
     Ok((parse_step3_json(&raw), merge_usage(usage, retry_usage)))
 }
 
+/// 培训模板：基于知识点与原文生成自测题。解析失败返回空，不拖垮主纪要。
+pub async fn extract_quiz(
+    params: &LlmParams<'_>,
+    knowledge_points: &[KnowledgePoint],
+    corrected_text: &str,
+) -> Result<Vec<QuizItem>, String> {
+    let (raw, _usage) = call_llm(params, &quiz_prompt(knowledge_points, corrected_text)).await?;
+    Ok(parse_quiz_response(&raw))
+}
+
+fn quiz_prompt(knowledge_points: &[KnowledgePoint], corrected_text: &str) -> String {
+    let points = knowledge_points
+        .iter()
+        .map(|point| format!("- {}：{}", point.title, point.definition))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let points = if points.is_empty() {
+        "（无单独知识点，请从原文提炼）".to_string()
+    } else {
+        points
+    };
+    format!(
+        "请根据以下培训内容与知识点，生成 6 道中文自测题（多生成几道便于筛选）。\n\n\
+         ## 知识点\n{points}\n\n\
+         ## 原始文本\n{corrected_text}\n\n\
+         要求：\n\
+         - 每题包含 question（题目）、answer（答案）、explanation（解析）三个字段；\n\
+         - 题目不得直接抄录原文超过 15 字，必须改写；\n\
+         - 答案必须能在原文或知识点中找到依据，不要编造；\n\
+         - 不要出没有唯一答案的题（避免「谈谈你的理解」这类开放题）；\n\
+         - 只输出 JSON 数组，不要输出其他文字。\n\n\
+         示例：\n[{{\"question\":\"题目\",\"answer\":\"答案\",\"explanation\":\"解析\"}}]"
+    )
+}
+
+/// 解析自测题响应；非数组或非 JSON 返回空。
+fn parse_quiz_response(raw: &str) -> Vec<QuizItem> {
+    let Some(value) = extract_json(raw, false) else {
+        return Vec::new();
+    };
+    let Some(items) = value.as_array() else {
+        return Vec::new();
+    };
+    let quiz = items
+        .iter()
+        .filter_map(|item| serde_json::from_value::<QuizItem>(item.clone()).ok())
+        .collect();
+    filter_quiz(quiz)
+}
+
+/// 确定性过滤：空题/答案、问答相同、重复题目；不足 3 题整体丢弃（宁缺毋滥）。
+fn filter_quiz(items: Vec<QuizItem>) -> Vec<QuizItem> {
+    let mut seen = std::collections::HashSet::new();
+    let filtered: Vec<QuizItem> = items
+        .into_iter()
+        .filter(|item| {
+            let question = item.question.trim();
+            let answer = item.answer.trim();
+            !question.is_empty() && !answer.is_empty() && question != answer
+        })
+        .filter(|item| seen.insert(item.question.trim().to_string()))
+        .collect();
+    if filtered.len() < 3 {
+        Vec::new()
+    } else {
+        filtered
+    }
+}
+
 fn step2_prompt(corrected_text: &str, template: &MinutesTemplate) -> String {
     let mut prompt = format!(
         "请根据以下会议记录原文，为没有参会的同事写一份完整会议纪要（会议类型：{}）。\n\n\
@@ -994,6 +1063,60 @@ mod tests {
         )
         .unwrap();
         assert!(!is_schema_echo(&real));
+    }
+
+    fn quiz(question: &str, answer: &str) -> QuizItem {
+        QuizItem {
+            question: question.to_string(),
+            answer: answer.to_string(),
+            explanation: String::new(),
+        }
+    }
+
+    #[test]
+    fn quiz_filters_empty_duplicate_and_answer_equal_question() {
+        let items = vec![
+            quiz("问题A", "答案A"),
+            quiz("  ", "答案B"),          // 空题
+            quiz("问题C", "   "),         // 空答案
+            quiz("问题D", "问题D"),       // 问答相同
+            quiz("问题A", "答案A2"),      // 重复题目保留第一条
+            quiz("问题E", "答案E"),
+        ];
+        let filtered = filter_quiz(items);
+        assert_eq!(filtered.len(), 3);
+        assert_eq!(filtered[0].question, "问题A");
+        assert_eq!(filtered[0].answer, "答案A");
+        assert_eq!(filtered[2].question, "问题E");
+    }
+
+    #[test]
+    fn quiz_below_three_items_is_discarded() {
+        let items = vec![quiz("问题A", "答案A"), quiz("问题B", "答案B")];
+        assert!(filter_quiz(items).is_empty());
+    }
+
+    #[test]
+    fn quiz_parse_returns_empty_on_non_json_or_non_array() {
+        assert!(parse_quiz_response("不是 JSON").is_empty());
+        assert!(parse_quiz_response(r#"{"quiz": []}"#).is_empty());
+        // 非数组的合法 JSON 也按空处理
+        assert!(parse_quiz_response(r#""文本""#).is_empty());
+    }
+
+    #[test]
+    fn quiz_parse_skips_invalid_items_and_filters() {
+        let raw = r#"[
+            {"question": "梯度方向是？", "answer": "负梯度", "explanation": "下降最快"},
+            {"question": "缺答案"},
+            {"answer": "缺题目"},
+            {"question": "学习率过大怎么办？", "answer": "减小学习率"},
+            {"question": "正则化作用？", "answer": "抑制过拟合"}
+        ]"#;
+        let parsed = parse_quiz_response(raw);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].question, "梯度方向是？");
+        assert_eq!(parsed[2].question, "正则化作用？");
     }
 
     #[test]

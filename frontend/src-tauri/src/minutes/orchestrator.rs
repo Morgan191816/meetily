@@ -12,7 +12,7 @@ use crate::audio::transcription::term_correction::correct_terms;
 use crate::minutes::conflict::detect_conflicts;
 use crate::minutes::dates::parse_date;
 use crate::minutes::excel::build_workbook_bytes;
-use crate::minutes::llm::{merge_usage, MinutesDraft, TaskItem};
+use crate::minutes::llm::{merge_usage, KnowledgePoint, MinutesDraft, QuizItem, TaskItem};
 use crate::minutes::names::extract_attendees;
 use crate::minutes::quality::render_quality_report;
 use crate::minutes::render::{render_minutes, MinutesRenderInput};
@@ -32,6 +32,14 @@ pub trait MinutesLlm: Send + Sync {
         &self,
         corrected_text: &str,
     ) -> Result<(Vec<TaskItem>, Option<(u32, u32)>), String>;
+    /// 仅培训模板调用；默认空实现让测试 stub 无需关心。
+    async fn extract_quiz(
+        &self,
+        _knowledge_points: &[KnowledgePoint],
+        _corrected_text: &str,
+    ) -> Result<Vec<QuizItem>, String> {
+        Ok(Vec::new())
+    }
 }
 
 /// 编排产物；`tasks` 为质检修复后的任务，用于落库与 Excel 导出。
@@ -116,11 +124,20 @@ pub async fn run_minutes_with_progress(
     // 2. step2 总结（模板决定提示词与后续渲染顺序）
     let template = templates::find(input.template_id.unwrap_or(templates::DEFAULT_ID));
     progress("summarizing", 25);
-    let (draft, step2_usage) = llm
+    let (mut draft, step2_usage) = llm
         .summarize(&corrected, template)
         .await
         .map_err(|error| format!("纪要生成失败：{error}"))?;
     ensure_not_cancelled(input.cancel)?;
+
+    // 2.5 培训模板：自测题单独生成；失败只告警，主纪要照常产出
+    if template.id == templates::TRAINING_ID {
+        match llm.extract_quiz(&draft.knowledge_points, &corrected).await {
+            Ok(quiz) => draft.quiz = quiz,
+            Err(error) => log::warn!("自测题生成失败，已跳过：{error}"),
+        }
+        ensure_not_cancelled(input.cancel)?;
+    }
 
     // 3. step3 任务拆解
     progress("extracting", 55);
@@ -413,6 +430,102 @@ mod tests {
         ) -> Result<(Vec<TaskItem>, Option<(u32, u32)>), String> {
             Err("模型不可用".to_string())
         }
+    }
+
+    /// 记录自测题调用次数；结果由用例指定（成功或失败）。
+    struct QuizLlm {
+        calls: std::sync::atomic::AtomicUsize,
+        result: Result<Vec<QuizItem>, String>,
+    }
+
+    impl QuizLlm {
+        fn new(result: Result<Vec<QuizItem>, String>) -> Self {
+            Self {
+                calls: std::sync::atomic::AtomicUsize::new(0),
+                result,
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl MinutesLlm for QuizLlm {
+        async fn summarize(
+            &self,
+            _corrected_text: &str,
+            _template: &MinutesTemplate,
+        ) -> Result<(MinutesDraft, Option<(u32, u32)>), String> {
+            Ok((step2_fixture(), None))
+        }
+
+        async fn extract_tasks(
+            &self,
+            _corrected_text: &str,
+        ) -> Result<(Vec<TaskItem>, Option<(u32, u32)>), String> {
+            Ok((step3_fixture(), None))
+        }
+
+        async fn extract_quiz(
+            &self,
+            _knowledge_points: &[KnowledgePoint],
+            _corrected_text: &str,
+        ) -> Result<Vec<QuizItem>, String> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.result.clone()
+        }
+    }
+
+    fn quiz_fixture() -> Vec<QuizItem> {
+        vec![QuizItem {
+            question: "梯度方向是？".to_string(),
+            answer: "负梯度".to_string(),
+            explanation: "沿下降最快方向".to_string(),
+        }]
+    }
+
+    async fn run_with_template(template_id: &str, llm: &QuizLlm) -> MinutesOutput {
+        run_minutes_with(
+            MinutesInput {
+                text: "参会人员：许日政\n会上确认华硕不落总灯已经结案。跟进冯亚项目进度。",
+                members: &members(),
+                today: today(),
+                title_hint: None,
+                project: None,
+                source: None,
+                metadata_created_at: None,
+                template_id: Some(template_id),
+                cancel: None,
+            },
+            llm,
+        )
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn training_template_generates_and_renders_quiz() {
+        let llm = QuizLlm::new(Ok(quiz_fixture()));
+        let out = run_with_template("training", &llm).await;
+        assert_eq!(llm.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(out.minutes_markdown.contains("## 自测题"));
+        assert!(out.minutes_markdown.contains("梯度方向是？"));
+        assert!(out.minutes_markdown.contains("<summary>答案</summary>"));
+    }
+
+    #[tokio::test]
+    async fn non_training_template_does_not_generate_quiz() {
+        let llm = QuizLlm::new(Ok(quiz_fixture()));
+        let out = run_with_template("general", &llm).await;
+        assert_eq!(llm.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(!out.minutes_markdown.contains("## 自测题"));
+    }
+
+    #[tokio::test]
+    async fn quiz_failure_keeps_main_minutes() {
+        let llm = QuizLlm::new(Err("模型不可用".to_string()));
+        let out = run_with_template("training", &llm).await;
+        assert_eq!(llm.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert!(!out.minutes_markdown.contains("## 自测题"));
+        assert!(out.minutes_markdown.contains("## 决策事项"));
     }
 
     #[tokio::test]
