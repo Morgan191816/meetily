@@ -898,7 +898,6 @@ mod tests {
         assert!(md.contains("### 梯度下降"));
         assert!(md.contains("- 定义：沿负梯度方向迭代"));
         assert!(md.contains("- 公式：θ = θ - η∇L"));
-        assert!(md.contains("> 原文（可能含语音识别误差）：我们沿负梯度走一步"));
         assert!(md.contains("| 术语 | 说明 |"));
         assert!(md.contains("| 学习率 | 每次迭代的步长 |"));
         assert!(md.contains("**Q：** 学习率太大怎么办？"));

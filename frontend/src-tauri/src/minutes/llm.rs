@@ -883,7 +883,7 @@ mod tests {
 
         let prompt = step2_prompt("原文", find("training"));
         assert!(prompt.contains("知识点（knowledge_points）：≤12 条"));
-        assert!(prompt.contains("课堂问答（qa）：≤10 条"));
+        assert!(prompt.contains("课堂问答（qa）：通读全文"));
         assert!(prompt.contains("术语表（glossary）：≤15 条"));
         assert!(prompt.contains("学习目标（objectives）：≤5 条"));
         assert!(prompt.contains("课后作业（assignments）：≤6 条"));
