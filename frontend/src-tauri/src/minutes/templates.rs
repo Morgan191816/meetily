@@ -33,6 +33,8 @@ pub struct MinutesTemplate {
 }
 
 pub const DEFAULT_ID: &str = "general";
+/// 培训模板 id；渲染时据此启用知识点/问答等专用区块。
+pub const TRAINING_ID: &str = "training";
 
 static TEMPLATES: &[MinutesTemplate] = &[
     MinutesTemplate {
@@ -158,6 +160,40 @@ static TEMPLATES: &[MinutesTemplate] = &[
             Section::OpenIssues,
         ],
     },
+    MinutesTemplate {
+        id: TRAINING_ID,
+        name: "培训/课程",
+        description: "记录课程概览、知识框架、知识点、术语、问答与课后作业",
+        overview_hint: "课程概览：主题、讲师、受众、学习目标，150-250 字",
+        extra_instructions: "知识点按概念层级组织，每个知识点给定义、原理、公式（含单位）、例子、常见误区、原文引用。",
+        custom_sections: &[
+            CustomSectionSpec {
+                heading: "知识框架",
+                hint: "按概念层级列出知识点标题，形成课程知识地图",
+            },
+            CustomSectionSpec {
+                heading: "知识点详解",
+                hint: "逐个展开知识点：定义、原理、公式（含单位）、例子、常见误区、原文引用",
+            },
+            CustomSectionSpec {
+                heading: "术语表",
+                hint: "列出课程涉及的关键术语及简明释义",
+            },
+            CustomSectionSpec {
+                heading: "课堂问答",
+                hint: "记录学员提问与讲师回答，尽量保留提问人和时间",
+            },
+            CustomSectionSpec {
+                heading: "自测题",
+                hint: "生成带答案与解析的自测题，用于课后复习",
+            },
+            CustomSectionSpec {
+                heading: "课后作业",
+                hint: "列出课后需要完成的练习或任务",
+            },
+        ],
+        sections: &[Section::Overview, Section::Custom, Section::NextMeeting],
+    },
 ];
 
 pub fn all() -> &'static [MinutesTemplate] {
@@ -177,9 +213,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn registers_five_templates() {
+    fn registers_six_templates() {
         let ids: Vec<&str> = all().iter().map(|template| template.id).collect();
-        assert_eq!(ids, vec!["general", "standup", "review", "client", "retro"]);
+        assert_eq!(
+            ids,
+            vec!["general", "standup", "review", "client", "retro", "training"]
+        );
     }
 
     #[test]
@@ -204,6 +243,26 @@ mod tests {
         assert_eq!(
             find("retro").sections,
             &[Overview, Custom, Actions, OpenIssues]
+        );
+        assert_eq!(
+            find("training").sections,
+            &[Overview, Custom, NextMeeting]
+        );
+        let headings: Vec<&str> = find("training")
+            .custom_sections
+            .iter()
+            .map(|spec| spec.heading)
+            .collect();
+        assert_eq!(
+            headings,
+            vec![
+                "知识框架",
+                "知识点详解",
+                "术语表",
+                "课堂问答",
+                "自测题",
+                "课后作业"
+            ]
         );
     }
 

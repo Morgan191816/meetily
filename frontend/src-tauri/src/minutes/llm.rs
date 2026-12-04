@@ -16,12 +16,18 @@ use crate::summary::CustomOpenAIConfig;
 const SYSTEM_PROMPT: &str = "你是一个专业的会议记录助手。";
 
 /// 照 assistant_bridge.py:259-269 的富结构 schema。
-const STEP2_JSON_SCHEMA: &str = r#"{"title": "会议标题", "date": "YYYY-MM-DD", "overview": "150-250字会议摘要：会议目的、主要结论、未决事项", "decisions": [{"content": "决策内容", "basis": "决策依据", "effective_date": "生效时间或空"}], "topics": [{"title": "议题名", "discussion": "讨论要点", "conclusion": "结论", "disagreement": "分歧点或空"}], "custom_sections": [{"heading": "章节名", "markdown": "正文"}], "risks": [{"description": "风险描述", "severity": "高/中/低", "mitigation": "缓解措施", "owner": "负责人"}], "open_issues": ["待决问题"], "next_meeting": {"date": "下次会议日期或空", "agenda": "议程"}}"#;
+const STEP2_JSON_SCHEMA: &str = r#"{"title": "会议标题", "date": "YYYY-MM-DD", "overview": "150-250字会议摘要：会议目的、主要结论、未决事项", "decisions": [{"content": "决策内容", "basis": "决策依据", "effective_date": "生效时间或空"}], "topics": [{"title": "议题名", "discussion": "讨论要点", "conclusion": "结论", "disagreement": "分歧点或空"}], "custom_sections": [{"heading": "章节名", "markdown": "正文"}], "risks": [{"description": "风险描述", "severity": "高/中/低", "mitigation": "缓解措施", "owner": "负责人"}], "open_issues": ["待决问题"], "next_meeting": {"date": "下次会议日期或空", "agenda": "议程"}, "objectives": ["学习目标"], "knowledge_points": [{"title": "知识点名", "definition": "定义", "principle": "原理", "formula": "公式与单位", "example": "例子", "pitfall": "常见误区", "quote": "原文引用"}], "glossary": [{"term": "术语", "meaning": "说明"}], "qa": [{"question": "问题", "answer": "回答", "asker": "提问人", "at": "时间"}], "quiz": [{"question": "题目", "answer": "答案", "explanation": "解析"}], "assignments": ["课后作业"]}"#;
 
 /// STEP2_JSON_SCHEMA 中的占位值；模型只回显 schema 时据此识别。
 const PLACEHOLDER_TITLE: &str = "会议标题";
 const PLACEHOLDER_DECISION: &str = "决策内容";
 const PLACEHOLDER_OVERVIEW: &str = "150-250字会议摘要：会议目的、主要结论、未决事项";
+const PLACEHOLDER_OBJECTIVE: &str = "学习目标";
+const PLACEHOLDER_KNOWLEDGE_TITLE: &str = "知识点名";
+const PLACEHOLDER_TERM: &str = "术语";
+const PLACEHOLDER_QUESTION: &str = "问题";
+const PLACEHOLDER_QUIZ_QUESTION: &str = "题目";
+const PLACEHOLDER_ASSIGNMENT: &str = "课后作业";
 
 /// reasoning 模型在 JSON 前输出的思考标记（照 qwen_client.py:81-86）。
 const REASONING_MARKERS: &[&str] = &[
@@ -72,6 +78,46 @@ pub struct CustomSection {
     pub markdown: String,
 }
 
+/// 培训模板的知识点；`title` 为必填，其余字段可空。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct KnowledgePoint {
+    pub title: String,
+    pub definition: String,
+    pub principle: String,
+    pub formula: String,
+    pub example: String,
+    pub pitfall: String,
+    pub quote: String,
+}
+
+/// 术语表条目；`term` 为必填。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct GlossaryEntry {
+    pub term: String,
+    pub meaning: String,
+}
+
+/// 课堂问答；`question` 与 `answer` 均必填。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct QaPair {
+    pub question: String,
+    pub answer: String,
+    pub asker: String,
+    pub at: String,
+}
+
+/// 自测题；本任务只解析与渲染，生成在后续任务。
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct QuizItem {
+    pub question: String,
+    pub answer: String,
+    pub explanation: String,
+}
+
 /// step2 的富结构；旧模型返回扁平字符串时由 `parse_step2_json` 升为对象。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MinutesDraft {
@@ -85,6 +131,13 @@ pub struct MinutesDraft {
     pub risks: Vec<Risk>,
     pub open_issues: Vec<String>,
     pub next_meeting: Option<NextMeeting>,
+    /// 以下为培训模板字段；其他模板要求模型输出空数组。
+    pub objectives: Vec<String>,
+    pub knowledge_points: Vec<KnowledgePoint>,
+    pub glossary: Vec<GlossaryEntry>,
+    pub qa: Vec<QaPair>,
+    pub quiz: Vec<QuizItem>,
+    pub assignments: Vec<String>,
 }
 
 /// step3 的单条行动项。中英文键都接受（模型常按 prompt 返回中文键）。
@@ -208,7 +261,20 @@ fn step2_prompt(corrected_text: &str, template: &MinutesTemplate) -> String {
          7. **下次会议**（next_meeting）：日期与议程，无则给 null。\n",
         template.name, template.overview_hint
     );
-    if !template.custom_sections.is_empty() {
+    let is_training = template.id == crate::minutes::templates::TRAINING_ID;
+    if is_training {
+        // 培训模板用专用数组承载章节，不再让模型重复产出 custom_sections。
+        prompt.push_str(
+            "\n**培训模板字段要求**：\n\
+             - 学习目标（objectives）：≤5 条；\n\
+             - 知识点（knowledge_points）：≤12 条，按概念层级组织，每个知识点给定义、原理、\
+             公式（含单位）、例子、常见误区、原文引用（quote 必填，取原文一句）；\n\
+             - 术语表（glossary）：≤15 条；\n\
+             - 课堂问答（qa）：≤10 条，question 与 answer 成对，尽量记录提问人与时间；\n\
+             - 自测题（quiz）：输出空数组，稍后单独生成；\n\
+             - 课后作业（assignments）：≤6 条。\n",
+        );
+    } else if !template.custom_sections.is_empty() {
         prompt.push_str(
             "\n**自定义章节**（custom_sections）：为下列每个章节产出一条 `custom_sections` 项，\
              `heading` 必须与标题完全一致；没有内容则省略该条，不要输出空章节：\n",
@@ -216,6 +282,12 @@ fn step2_prompt(corrected_text: &str, template: &MinutesTemplate) -> String {
         for spec in template.custom_sections {
             prompt.push_str(&format!("- {}：{}\n", spec.heading, spec.hint));
         }
+    }
+    if !is_training {
+        prompt.push_str(
+            "\n**非培训模板**：objectives、knowledge_points、glossary、qa、quiz、assignments \
+             一律输出空数组，不要自由发挥。\n",
+        );
     }
     if !template.extra_instructions.is_empty() {
         prompt.push_str(&format!(
@@ -230,7 +302,7 @@ fn step2_prompt(corrected_text: &str, template: &MinutesTemplate) -> String {
          - 编造人名、日期、数字——这些信息只能来自原文；\n\
          - 把没有结论的讨论写成决策。\n\
          属推断的内容请在句首标注「[推论]」。\n\n\
-         必须输出 JSON，字段：overview, title, date, decisions, topics, risks, open_issues, next_meeting, custom_sections。\n\
+         必须输出 JSON，字段：overview, title, date, decisions, topics, risks, open_issues, next_meeting, custom_sections, objectives, knowledge_points, glossary, qa, quiz, assignments。\n\
          请严格以 JSON 输出（不要输出其他文字），无内容的数组给空数组：",
     );
     prompt.push_str(STEP2_JSON_SCHEMA);
@@ -316,7 +388,108 @@ pub fn parse_step2_json(raw: &str) -> Option<MinutesDraft> {
             .filter(|text| !text.is_empty())
             .collect(),
         next_meeting: parse_next_meeting(obj),
+        objectives: first_array(obj, &["objectives", "学习目标"])
+            .into_iter()
+            .flatten()
+            .map(|item| value_text(Some(item)))
+            .filter(|text| !text.is_empty())
+            .collect(),
+        knowledge_points: parse_knowledge_points(obj),
+        glossary: parse_glossary(obj),
+        qa: parse_qa(obj),
+        quiz: parse_quiz(obj),
+        assignments: first_array(obj, &["assignments", "课后作业", "作业"])
+            .into_iter()
+            .flatten()
+            .map(|item| value_text(Some(item)))
+            .filter(|text| !text.is_empty())
+            .collect(),
     })
+}
+
+/// 知识点缺 title 跳过；其余字段缺失按空串。
+fn parse_knowledge_points(obj: &Map<String, Value>) -> Vec<KnowledgePoint> {
+    first_array(obj, &["knowledge_points", "知识点"])
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let point = item.as_object()?;
+                    let title = first_str(point, &["title", "标题"]);
+                    (!title.is_empty()).then(|| KnowledgePoint {
+                        title,
+                        definition: map_str(point, "definition"),
+                        principle: map_str(point, "principle"),
+                        formula: map_str(point, "formula"),
+                        example: map_str(point, "example"),
+                        pitfall: map_str(point, "pitfall"),
+                        quote: map_str(point, "quote"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 术语缺 term 跳过。
+fn parse_glossary(obj: &Map<String, Value>) -> Vec<GlossaryEntry> {
+    first_array(obj, &["glossary", "术语表", "术语"])
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let entry = item.as_object()?;
+                    let term = first_str(entry, &["term", "术语"]);
+                    (!term.is_empty()).then(|| GlossaryEntry {
+                        term,
+                        meaning: first_str(entry, &["meaning", "说明", "释义"]),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 问答缺 question 或 answer 跳过。
+fn parse_qa(obj: &Map<String, Value>) -> Vec<QaPair> {
+    first_array(obj, &["qa", "问答", "课堂问答"])
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let pair = item.as_object()?;
+                    let question = first_str(pair, &["question", "问题"]);
+                    let answer = first_str(pair, &["answer", "回答", "答案"]);
+                    (!question.is_empty() && !answer.is_empty()).then(|| QaPair {
+                        question,
+                        answer,
+                        asker: first_str(pair, &["asker", "提问人"]),
+                        at: first_str(pair, &["at", "时间"]),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// 自测题缺 question 跳过；本任务只解析，不生成。
+fn parse_quiz(obj: &Map<String, Value>) -> Vec<QuizItem> {
+    first_array(obj, &["quiz", "自测题"])
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let quiz = item.as_object()?;
+                    let question = first_str(quiz, &["question", "题目", "问题"]);
+                    (!question.is_empty()).then(|| QuizItem {
+                        question,
+                        answer: first_str(quiz, &["answer", "答案"]),
+                        explanation: first_str(quiz, &["explanation", "解析"]),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// 模板自定义章节：缺 heading 或正文为空时跳过，不让整次解析失败。
@@ -346,7 +519,33 @@ fn is_schema_echo(draft: &MinutesDraft) -> bool {
             .decisions
             .iter()
             .all(|decision| decision.content == PLACEHOLDER_DECISION);
-    (draft.title == PLACEHOLDER_TITLE && decisions_echo) || draft.overview == PLACEHOLDER_OVERVIEW
+    (draft.title == PLACEHOLDER_TITLE && decisions_echo)
+        || draft.overview == PLACEHOLDER_OVERVIEW
+        || new_fields_echo_schema(draft)
+}
+
+/// 新增数组全部是 schema 占位值（且至少一个非空）时，同样视为回显。
+fn new_fields_echo_schema(draft: &MinutesDraft) -> bool {
+    let checks = [
+        (!draft.objectives.is_empty())
+            .then(|| draft.objectives.iter().all(|item| item == PLACEHOLDER_OBJECTIVE)),
+        (!draft.knowledge_points.is_empty()).then(|| {
+            draft
+                .knowledge_points
+                .iter()
+                .all(|point| point.title == PLACEHOLDER_KNOWLEDGE_TITLE)
+        }),
+        (!draft.glossary.is_empty())
+            .then(|| draft.glossary.iter().all(|entry| entry.term == PLACEHOLDER_TERM)),
+        (!draft.qa.is_empty())
+            .then(|| draft.qa.iter().all(|pair| pair.question == PLACEHOLDER_QUESTION)),
+        (!draft.quiz.is_empty())
+            .then(|| draft.quiz.iter().all(|item| item.question == PLACEHOLDER_QUIZ_QUESTION)),
+        (!draft.assignments.is_empty())
+            .then(|| draft.assignments.iter().all(|item| item == PLACEHOLDER_ASSIGNMENT)),
+    ];
+    let present: Vec<bool> = checks.into_iter().flatten().collect();
+    !present.is_empty() && present.iter().all(|flag| *flag)
 }
 
 /// 解析 step3；接受数组或 `{tasks|行动项}` 包装对象，脏元素跳过而非整体失败。
@@ -553,13 +752,30 @@ mod tests {
         assert!(prompt.contains("150-250 字"));
         // 末尾字段清单必须覆盖全部顶层键
         assert!(prompt.contains(
-            "overview, title, date, decisions, topics, risks, open_issues, next_meeting, custom_sections"
+            "overview, title, date, decisions, topics, risks, open_issues, next_meeting, custom_sections, objectives, knowledge_points, glossary, qa, quiz, assignments"
         ));
+        // 非培训模板要求新字段输出空数组
+        assert!(prompt.contains("一律输出空数组"));
 
         // general 无自定义章节时不注入章节清单
         let general = step2_prompt("原文", find("general"));
         assert!(!general.contains("自定义章节"));
         assert!(general.contains("必须输出 JSON，字段："));
+    }
+
+    #[test]
+    fn training_prompt_requires_new_fields_and_skips_custom_sections() {
+        use crate::minutes::templates::find;
+
+        let prompt = step2_prompt("原文", find("training"));
+        assert!(prompt.contains("知识点（knowledge_points）：≤12 条"));
+        assert!(prompt.contains("课堂问答（qa）：≤10 条"));
+        assert!(prompt.contains("术语表（glossary）：≤15 条"));
+        assert!(prompt.contains("学习目标（objectives）：≤5 条"));
+        assert!(prompt.contains("课后作业（assignments）：≤6 条"));
+        assert!(prompt.contains("quote 必填"));
+        assert!(!prompt.contains("自定义章节"), "培训模板不再走 custom_sections");
+        assert!(!prompt.contains("一律输出空数组"), "培训模板不要求新字段为空");
     }
 
     #[test]
@@ -595,6 +811,54 @@ mod tests {
         // 空白摘要按空串处理
         let blank = parse_step2_json(r#"{"overview":"   "}"#).unwrap();
         assert!(blank.overview.is_empty());
+    }
+
+    #[test]
+    fn parses_training_fields_and_skips_incomplete_entries() {
+        let raw = r#"{
+            "objectives": ["掌握梯度下降", "  ", "理解学习率"],
+            "knowledge_points": [
+                {"title": "梯度下降", "definition": "沿梯度反方向迭代", "formula": "θ=θ-η∇L", "quote": "我们沿负梯度走一步"},
+                {"definition": "缺标题应跳过"}
+            ],
+            "glossary": [
+                {"term": "学习率", "meaning": "步长"},
+                {"meaning": "缺术语应跳过"}
+            ],
+            "qa": [
+                {"question": "学习率太大怎么办？", "answer": "减小学习率", "asker": "学员1", "at": "00:12:30"},
+                {"question": "缺回答应跳过", "answer": "  "}
+            ],
+            "quiz": [
+                {"question": "梯度方向是？", "answer": "负梯度", "explanation": "沿下降最快方向"},
+                {"answer": "缺题目应跳过"}
+            ],
+            "assignments": ["复现实验", ""]
+        }"#;
+        let draft = parse_step2_json(raw).unwrap();
+        assert_eq!(draft.objectives, vec!["掌握梯度下降", "理解学习率"]);
+        assert_eq!(draft.knowledge_points.len(), 1);
+        assert_eq!(draft.knowledge_points[0].title, "梯度下降");
+        assert_eq!(draft.knowledge_points[0].quote, "我们沿负梯度走一步");
+        assert_eq!(draft.glossary.len(), 1);
+        assert_eq!(draft.glossary[0].term, "学习率");
+        assert_eq!(draft.qa.len(), 1);
+        assert_eq!(draft.qa[0].asker, "学员1");
+        assert_eq!(draft.qa[0].at, "00:12:30");
+        assert_eq!(draft.quiz.len(), 1);
+        assert_eq!(draft.quiz[0].explanation, "沿下降最快方向");
+        assert_eq!(draft.assignments, vec!["复现实验"]);
+    }
+
+    #[test]
+    fn missing_training_fields_default_to_empty() {
+        let draft = parse_step2_json(r#"{"title":"A"}"#).unwrap();
+        assert!(draft.objectives.is_empty());
+        assert!(draft.knowledge_points.is_empty());
+        assert!(draft.glossary.is_empty());
+        assert!(draft.qa.is_empty());
+        assert!(draft.quiz.is_empty());
+        assert!(draft.assignments.is_empty());
     }
 
     #[test]
@@ -674,8 +938,37 @@ mod tests {
             Some(PLACEHOLDER_DECISION)
         );
         assert_eq!(schema["overview"].as_str(), Some(PLACEHOLDER_OVERVIEW));
+        assert_eq!(
+            schema["knowledge_points"][0]["title"].as_str(),
+            Some(PLACEHOLDER_KNOWLEDGE_TITLE)
+        );
+        assert_eq!(
+            schema["glossary"][0]["term"].as_str(),
+            Some(PLACEHOLDER_TERM)
+        );
+        assert_eq!(schema["qa"][0]["question"].as_str(), Some(PLACEHOLDER_QUESTION));
+        assert_eq!(
+            schema["quiz"][0]["question"].as_str(),
+            Some(PLACEHOLDER_QUIZ_QUESTION)
+        );
+        assert_eq!(
+            schema["objectives"][0].as_str(),
+            Some(PLACEHOLDER_OBJECTIVE)
+        );
+        assert_eq!(
+            schema["assignments"][0].as_str(),
+            Some(PLACEHOLDER_ASSIGNMENT)
+        );
 
         assert!(is_schema_echo(&parse_step2_json(STEP2_JSON_SCHEMA).unwrap()));
+        // 只回显新增数组占位值也算回显
+        assert!(is_schema_echo(
+            &parse_step2_json(r#"{"knowledge_points":[{"title":"知识点名"}]}"#).unwrap()
+        ));
+        // 真实知识点不得误判为回显
+        assert!(!is_schema_echo(
+            &parse_step2_json(r#"{"knowledge_points":[{"title":"梯度下降"}]}"#).unwrap()
+        ));
         // 只回显 overview 占位值也算回显
         assert!(is_schema_echo(
             &parse_step2_json(r#"{"overview":"150-250字会议摘要：会议目的、主要结论、未决事项"}"#)

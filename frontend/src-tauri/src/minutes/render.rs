@@ -112,7 +112,10 @@ pub fn render_minutes(
             Section::Custom => {
                 // 按模板声明顺序展开；内容缺失的章节直接跳过，不输出空标题
                 for spec in template.custom_sections {
-                    if let Some(custom) = draft
+                    if template.id == crate::minutes::templates::TRAINING_ID {
+                        // 培训模板的章节来自专用数组，而不是模型自由发挥的 custom_sections
+                        render_training_section(&mut lines, spec.heading, draft);
+                    } else if let Some(custom) = draft
                         .custom_sections
                         .iter()
                         .find(|custom| custom.heading == spec.heading)
@@ -349,6 +352,118 @@ pub fn render_minutes(
     }
 }
 
+/// 培训模板的章节分发；heading 与 templates.rs 的声明一致，空内容不输出标题。
+fn render_training_section(lines: &mut Vec<String>, heading: &str, draft: &MinutesDraft) {
+    match heading {
+        "知识框架" => render_knowledge_framework(lines, draft),
+        "知识点详解" => render_knowledge_details(lines, draft),
+        "术语表" => render_glossary(lines, draft),
+        "课堂问答" => render_qa(lines, draft),
+        "自测题" => render_quiz(lines, draft),
+        "课后作业" => render_assignments(lines, draft),
+        _ => {}
+    }
+}
+
+fn render_knowledge_framework(lines: &mut Vec<String>, draft: &MinutesDraft) {
+    if draft.knowledge_points.is_empty() {
+        return;
+    }
+    lines.push("## 知识框架".to_string());
+    for (offset, point) in draft.knowledge_points.iter().enumerate() {
+        lines.push(format!("{}. {}", offset + 1, point.title));
+    }
+    lines.push(String::new());
+}
+
+fn render_knowledge_details(lines: &mut Vec<String>, draft: &MinutesDraft) {
+    if draft.knowledge_points.is_empty() {
+        return;
+    }
+    lines.push("## 知识点详解".to_string());
+    for point in &draft.knowledge_points {
+        lines.push(format!("### {}", point.title));
+        for (label, value) in [
+            ("定义", &point.definition),
+            ("原理", &point.principle),
+            ("公式", &point.formula),
+            ("例子", &point.example),
+            ("常见误区", &point.pitfall),
+        ] {
+            if !value.is_empty() {
+                lines.push(format!("- {label}：{value}"));
+            }
+        }
+        if !point.quote.is_empty() {
+            lines.push(format!("> 原文：{}", point.quote));
+        }
+        lines.push(String::new());
+    }
+}
+
+fn render_glossary(lines: &mut Vec<String>, draft: &MinutesDraft) {
+    if draft.glossary.is_empty() {
+        return;
+    }
+    lines.push("## 术语表".to_string());
+    lines.push("| 术语 | 说明 |".to_string());
+    lines.push("|------|------|".to_string());
+    for entry in &draft.glossary {
+        lines.push(format!("| {} | {} |", entry.term, entry.meaning));
+    }
+    lines.push(String::new());
+}
+
+fn render_qa(lines: &mut Vec<String>, draft: &MinutesDraft) {
+    if draft.qa.is_empty() {
+        return;
+    }
+    lines.push("## 课堂问答".to_string());
+    for pair in &draft.qa {
+        lines.push(format!("**Q：** {}", pair.question));
+        lines.push(format!("**A：** {}", pair.answer));
+        let meta: Vec<&str> = [pair.asker.as_str(), pair.at.as_str()]
+            .into_iter()
+            .filter(|value| !value.is_empty())
+            .collect();
+        if !meta.is_empty() {
+            lines.push(format!("提问：{}", meta.join(" · ")));
+        }
+        lines.push(String::new());
+    }
+}
+
+fn render_quiz(lines: &mut Vec<String>, draft: &MinutesDraft) {
+    if draft.quiz.is_empty() {
+        return;
+    }
+    lines.push("## 自测题".to_string());
+    for (offset, item) in draft.quiz.iter().enumerate() {
+        lines.push(format!("{}. {}", offset + 1, item.question));
+        lines.push("<details><summary>答案</summary>".to_string());
+        lines.push(String::new());
+        lines.push(item.answer.clone());
+        if !item.explanation.is_empty() {
+            lines.push(String::new());
+            lines.push(item.explanation.clone());
+        }
+        lines.push(String::new());
+        lines.push("</details>".to_string());
+        lines.push(String::new());
+    }
+}
+
+fn render_assignments(lines: &mut Vec<String>, draft: &MinutesDraft) {
+    if draft.assignments.is_empty() {
+        return;
+    }
+    lines.push("## 课后作业".to_string());
+    for (offset, item) in draft.assignments.iter().enumerate() {
+        lines.push(format!("{}. {}", offset + 1, item));
+    }
+    lines.push(String::new());
+}
+
 /// 声明文本 → 溯源结果；重复文本后者覆盖（照 Python dict 赋值）。
 fn build_claim_map(claims: &[ClaimResult]) -> HashMap<&str, &ClaimResult> {
     claims
@@ -410,7 +525,10 @@ fn normalize_meeting_date(text: &str, today: NaiveDate) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::minutes::llm::{CustomSection, Decision, NextMeeting, Risk, TaskItem, Topic};
+    use crate::minutes::llm::{
+        CustomSection, Decision, GlossaryEntry, KnowledgePoint, NextMeeting, QaPair, QuizItem, Risk,
+        TaskItem, Topic,
+    };
     use crate::minutes::templates::{find, DEFAULT_ID};
     use crate::minutes::traceability::{ClaimKind, ClaimResult};
     use crate::minutes::validate::FixLog;
@@ -476,6 +594,45 @@ mod tests {
                 date: "下周三".to_string(),
                 agenda: "预算复审".to_string(),
             }),
+            ..Default::default()
+        }
+    }
+
+    fn training_draft() -> MinutesDraft {
+        MinutesDraft {
+            objectives: vec!["掌握梯度下降".to_string()],
+            knowledge_points: vec![
+                KnowledgePoint {
+                    title: "梯度下降".to_string(),
+                    definition: "沿负梯度方向迭代".to_string(),
+                    principle: "一阶优化".to_string(),
+                    formula: "θ = θ - η∇L".to_string(),
+                    example: "线性回归".to_string(),
+                    pitfall: "学习率过大".to_string(),
+                    quote: "我们沿负梯度走一步".to_string(),
+                },
+                KnowledgePoint {
+                    title: "学习率".to_string(),
+                    ..Default::default()
+                },
+            ],
+            glossary: vec![GlossaryEntry {
+                term: "学习率".to_string(),
+                meaning: "每次迭代的步长".to_string(),
+            }],
+            qa: vec![QaPair {
+                question: "学习率太大怎么办？".to_string(),
+                answer: "减小学习率".to_string(),
+                asker: "学员1".to_string(),
+                at: "00:12:30".to_string(),
+            }],
+            quiz: vec![QuizItem {
+                question: "梯度方向是？".to_string(),
+                answer: "负梯度".to_string(),
+                explanation: "沿下降最快方向".to_string(),
+            }],
+            assignments: vec!["复现实验".to_string()],
+            ..base_draft()
         }
     }
 
@@ -662,5 +819,80 @@ mod tests {
         assert!(!md.contains("## 本周进展"), "缺失内容不得输出空标题");
         assert!(!md.contains("## 风险与阻碍"), "standup 模板不含风险区块");
         assert!(!md.contains("## 会议议题"), "standup 模板不含议题区块");
+    }
+
+    #[test]
+    fn training_template_renders_six_new_blocks_in_order() {
+        let md = render_with_template(training_draft(), Vec::new(), find("training")).markdown;
+
+        let order = [
+            "## 知识框架",
+            "## 知识点详解",
+            "## 术语表",
+            "## 课堂问答",
+            "## 自测题",
+            "## 课后作业",
+        ];
+        let mut cursor = 0;
+        for marker in order {
+            let pos = md[cursor..]
+                .find(marker)
+                .unwrap_or_else(|| panic!("缺少区块 {marker}"))
+                + cursor;
+            cursor = pos;
+        }
+
+        assert!(md.contains("1. 梯度下降"));
+        assert!(md.contains("### 梯度下降"));
+        assert!(md.contains("- 定义：沿负梯度方向迭代"));
+        assert!(md.contains("- 公式：θ = θ - η∇L"));
+        assert!(md.contains("> 原文：我们沿负梯度走一步"));
+        assert!(md.contains("| 术语 | 说明 |"));
+        assert!(md.contains("| 学习率 | 每次迭代的步长 |"));
+        assert!(md.contains("**Q：** 学习率太大怎么办？"));
+        assert!(md.contains("**A：** 减小学习率"));
+        assert!(md.contains("提问：学员1 · 00:12:30"));
+        assert!(md.contains("1. 梯度方向是？"));
+        assert!(md.contains("<details><summary>答案</summary>"));
+        assert!(md.contains("沿下降最快方向"));
+        assert!(md.contains("1. 复现实验"));
+    }
+
+    #[test]
+    fn general_template_ignores_training_fields() {
+        // 非培训模板即使 draft 有内容，也不得输出培训区块
+        let md = render_with_template(training_draft(), Vec::new(), find(DEFAULT_ID)).markdown;
+        for block in [
+            "## 知识框架",
+            "## 知识点详解",
+            "## 术语表",
+            "## 课堂问答",
+            "## 自测题",
+            "## 课后作业",
+        ] {
+            assert!(!md.contains(block), "general 模板不应输出 {block}");
+        }
+    }
+
+    #[test]
+    fn training_blocks_skip_empty_fields_and_sections() {
+        let draft = MinutesDraft {
+            knowledge_points: vec![KnowledgePoint {
+                title: "仅标题".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let md = render_with_template(draft, Vec::new(), find("training")).markdown;
+
+        assert!(md.contains("## 知识框架"));
+        assert!(md.contains("## 知识点详解"));
+        assert!(md.contains("### 仅标题"));
+        assert!(!md.contains("- 定义："), "空字段不输出");
+        assert!(!md.contains("> 原文："), "空 quote 不输出");
+        assert!(!md.contains("## 术语表"), "空数组不输出空标题");
+        assert!(!md.contains("## 课堂问答"));
+        assert!(!md.contains("## 自测题"));
+        assert!(!md.contains("## 课后作业"));
     }
 }
