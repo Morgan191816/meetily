@@ -525,7 +525,7 @@ mod tests {
         let out = run_with_template("training", &llm).await;
         assert_eq!(llm.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(!out.minutes_markdown.contains("## 自测题"));
-        assert!(out.minutes_markdown.contains("## 决策事项"));
+        assert!(out.minutes_markdown.contains("## 核心结论"));
     }
 
     #[tokio::test]

@@ -1082,12 +1082,13 @@ mod tests {
             quiz("问题D", "问题D"),       // 问答相同
             quiz("问题A", "答案A2"),      // 重复题目保留第一条
             quiz("问题E", "答案E"),
+            quiz("问题F", "答案F"),
         ];
         let filtered = filter_quiz(items);
         assert_eq!(filtered.len(), 3);
         assert_eq!(filtered[0].question, "问题A");
         assert_eq!(filtered[0].answer, "答案A");
-        assert_eq!(filtered[2].question, "问题E");
+        assert_eq!(filtered[2].question, "问题F");
     }
 
     #[test]
