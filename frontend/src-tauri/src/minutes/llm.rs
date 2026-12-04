@@ -1077,10 +1077,10 @@ mod tests {
     fn quiz_filters_empty_duplicate_and_answer_equal_question() {
         let items = vec![
             quiz("问题A", "答案A"),
-            quiz("  ", "答案B"),          // 空题
-            quiz("问题C", "   "),         // 空答案
-            quiz("问题D", "问题D"),       // 问答相同
-            quiz("问题A", "答案A2"),      // 重复题目保留第一条
+            quiz("  ", "答案B"),     // 空题
+            quiz("问题C", "   "),    // 空答案
+            quiz("问题D", "问题D"),  // 问答相同
+            quiz("问题A", "答案A2"), // 重复题目保留第一条
             quiz("问题E", "答案E"),
             quiz("问题F", "答案F"),
         ];
