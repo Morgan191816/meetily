@@ -431,9 +431,6 @@ fn render_knowledge_details(
                 lines.push(format!("- {label}：{value}"));
             }
         }
-        if !point.quote.is_empty() {
-            lines.push(format!("> 原文（可能含语音识别误差）：{}", point.quote));
-        }
         lines.push(String::new());
     }
 }
@@ -944,7 +941,6 @@ mod tests {
         assert!(md.contains("## 知识点详解"));
         assert!(md.contains("### 仅标题"));
         assert!(!md.contains("- 定义："), "空字段不输出");
-        assert!(!md.contains("> 原文（可能含语音识别误差）："), "空 quote 不输出");
         assert!(!md.contains("## 术语表"), "空数组不输出空标题");
         assert!(!md.contains("## 课堂问答"));
         assert!(!md.contains("## 自测题"));
@@ -970,7 +966,8 @@ mod tests {
         let md = render_with_claims(draft, Vec::new(), find("training"), claims).markdown;
 
         assert!(md.contains("### 梯度下降〔已溯源〕"));
-        assert!(md.contains("> 原文（可能含语音识别误差）：我们沿负梯度走一步"));
+        // 原文引用不进正文：ASR 噪声大，原文依据只在折叠的溯源出处里
+        assert!(!md.contains("> 原文（可能含语音识别误差）"));
     }
 
     #[test]
@@ -1000,7 +997,6 @@ mod tests {
 
         assert!(md.contains("### 学习率〔原文未提及〕"));
         assert!(md.contains("### 动量〔原文未提及〕"));
-        assert!(!md.contains("> 原文（可能含语音识别误差）："), "无 quote 时不输出原文行");
     }
 
     #[test]

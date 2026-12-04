@@ -184,17 +184,24 @@ pub async fn run_minutes_with_progress(
 
     // 8. 渲染 05 / 07
     progress("rendering", 90);
-    let title = input
+    let hint = input
         .title_hint
         .map(str::trim)
-        .filter(|title| !title.is_empty())
-        .map(str::to_string)
-        .or_else(|| {
+        .filter(|title| !title.is_empty());
+    // 导入录音的标题是「20261114094312-文件名」，当纪要标题太丑，改用模型拟的标题
+    let title = match hint {
+        Some(hint) if date_from_title(hint).is_none() => hint.to_string(),
+        _ => {
             let draft_title = draft.title.trim();
-            (!draft_title.is_empty()).then(|| draft_title.to_string())
-        })
-        .unwrap_or_else(|| "会议纪要".to_string());
-    let meeting_date = resolve_meeting_date(&draft, input.metadata_created_at, input.today);
+            if !draft_title.is_empty() {
+                draft_title.to_string()
+            } else {
+                hint.unwrap_or("会议纪要").to_string()
+            }
+        }
+    };
+    let meeting_date =
+        resolve_meeting_date(&draft, hint.unwrap_or(""), input.metadata_created_at, input.today);
     let minutes = render_minutes(
         &MinutesRenderInput {
             title: title.clone(),
@@ -277,23 +284,39 @@ fn build_claims(draft: &MinutesDraft, tasks: &[TaskItem], source: &str) -> Vec<C
     claims
 }
 
-/// S2：draft.date → metadata.created_at[:10] → today；可解析时归一化为 YYYY-MM-DD。
+/// 标题/文件夹名开头的 `YYYYMMDD`：导入的录音以录制时间命名（`20261114094312-…`），
+/// 这是唯一可靠的会议日期；`created_at` 是导入时间，模型猜的 `draft.date` 更不可信。
+fn date_from_title(title: &str) -> Option<NaiveDate> {
+    let digits: String = title.chars().take_while(char::is_ascii_digit).collect();
+    if digits.len() < 8 {
+        return None;
+    }
+    NaiveDate::from_ymd_opt(
+        digits[0..4].parse().ok()?,
+        digits[4..6].parse().ok()?,
+        digits[6..8].parse().ok()?,
+    )
+}
+
+/// S2：标题录制时间戳 → metadata.created_at[:10] → draft.date → today；可解析时归一化为 YYYY-MM-DD。
 fn resolve_meeting_date(
     draft: &MinutesDraft,
+    title: &str,
     metadata_created_at: Option<&str>,
     today: NaiveDate,
 ) -> String {
-    let raw = draft.date.trim();
-    let raw = if !raw.is_empty() {
-        raw.to_string()
-    } else if let Some(created) = metadata_created_at
+    if let Some(date) = date_from_title(title) {
+        return date.format("%Y-%m-%d").to_string();
+    }
+
+    let raw = metadata_created_at
         .map(str::trim)
         .filter(|created| !created.is_empty())
-    {
-        created.chars().take(10).collect()
-    } else {
+        .map(|created| created.chars().take(10).collect::<String>())
+        .unwrap_or_else(|| draft.date.trim().to_string());
+    if raw.is_empty() {
         return today.format("%Y-%m-%d").to_string();
-    };
+    }
 
     parse_date(&raw, today)
         .map(|date| date.format("%Y-%m-%d").to_string())
@@ -526,6 +549,50 @@ mod tests {
         assert_eq!(llm.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert!(!out.minutes_markdown.contains("## 自测题"));
         assert!(out.minutes_markdown.contains("## 核心结论"));
+    }
+
+    #[tokio::test]
+    async fn raw_recording_title_falls_back_to_draft_title() {
+        let stub = StubLlm::new(step2_fixture(), step3_fixture());
+        let roster = members();
+        // 导入录音的标题是录制时间戳+文件名，改用模型拟的标题；日期仍取录制时间戳
+        let raw = run_minutes_with(
+            MinutesInput {
+                text: "参会人员：许日政\n会上确认华硕不落总灯已经结案。",
+                members: &roster,
+                today: today(),
+                title_hint: Some("20261114094312-开关电源基础理论与设计培训-音频-1"),
+                project: None,
+                source: None,
+                metadata_created_at: None,
+                template_id: None,
+                cancel: None,
+            },
+            &stub,
+        )
+        .await
+        .unwrap();
+        assert_eq!(raw.title, "路灯会议");
+        assert_eq!(raw.meeting_date, "2026-11-14");
+
+        // 用户自己起的标题优先保留
+        let named = run_minutes_with(
+            MinutesInput {
+                text: "参会人员：许日政\n会上确认华硕不落总灯已经结案。",
+                members: &roster,
+                today: today(),
+                title_hint: Some("周会"),
+                project: None,
+                source: None,
+                metadata_created_at: None,
+                template_id: None,
+                cancel: None,
+            },
+            &stub,
+        )
+        .await
+        .unwrap();
+        assert_eq!(named.title, "周会");
     }
 
     #[tokio::test]
@@ -765,19 +832,32 @@ mod tests {
     }
 
     #[test]
-    fn meeting_date_falls_back_to_metadata_then_today() {
+    fn meeting_date_prefers_title_timestamp_then_metadata_then_today() {
         let empty = MinutesDraft::default();
+        // 导入的录音标题带录制时间，优先于导入时间（created_at）与模型猜的日期
         assert_eq!(
-            resolve_meeting_date(&empty, Some("2026-08-03T10:00:00+08:00"), today()),
+            resolve_meeting_date(
+                &empty,
+                "20261114094312-开关电源基础理论与设计培训-音频-1",
+                Some("2026-11-27T01:52:05+00:00"),
+                today()
+            ),
+            "2026-11-14"
+        );
+        assert_eq!(
+            resolve_meeting_date(&empty, "", Some("2026-08-03T10:00:00+08:00"), today()),
             "2026-08-03"
         );
-        assert_eq!(resolve_meeting_date(&empty, None, today()), "2026-08-04");
+        assert_eq!(resolve_meeting_date(&empty, "会议纪要", None, today()), "2026-08-04");
 
         let relative = MinutesDraft {
             date: "下周三".to_string(),
             ..Default::default()
         };
-        assert_eq!(resolve_meeting_date(&relative, None, today()), "2026-08-12");
+        assert_eq!(
+            resolve_meeting_date(&relative, "", None, today()),
+            "2026-08-12"
+        );
     }
 
     #[test]

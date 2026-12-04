@@ -165,7 +165,7 @@ static TEMPLATES: &[MinutesTemplate] = &[
         name: "培训/课程",
         description: "记录课程概览、知识框架、知识点、术语、问答与课后作业",
         overview_hint: "课程概览：主题、讲师、受众、学习目标，150-250 字",
-        extra_instructions: "知识点按概念层级组织，每个知识点给定义、原理、公式（含单位）、例子、常见误区、原文引用。",
+        extra_instructions: "知识点按概念层级组织，每个知识点给定义、原理、公式（含单位）、例子、常见误区。",
         custom_sections: &[
             CustomSectionSpec {
                 heading: "知识框架",
@@ -173,7 +173,7 @@ static TEMPLATES: &[MinutesTemplate] = &[
             },
             CustomSectionSpec {
                 heading: "知识点详解",
-                hint: "逐个展开知识点：定义、原理、公式（含单位）、例子、常见误区、原文引用",
+                hint: "逐个展开知识点：定义、原理、公式（含单位）、例子、常见误区",
             },
             CustomSectionSpec {
                 heading: "术语表",

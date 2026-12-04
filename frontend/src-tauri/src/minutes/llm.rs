@@ -16,7 +16,7 @@ use crate::summary::CustomOpenAIConfig;
 const SYSTEM_PROMPT: &str = "你是一个专业的会议记录助手。";
 
 /// 照 assistant_bridge.py:259-269 的富结构 schema。
-const STEP2_JSON_SCHEMA: &str = r#"{"title": "会议标题", "date": "YYYY-MM-DD", "overview": "150-250字会议摘要：会议目的、主要结论、未决事项", "decisions": [{"content": "决策内容", "basis": "决策依据", "effective_date": "生效时间或空"}], "topics": [{"title": "议题名", "discussion": "讨论要点", "conclusion": "结论", "disagreement": "分歧点或空"}], "custom_sections": [{"heading": "章节名", "markdown": "正文"}], "risks": [{"description": "风险描述", "severity": "高/中/低", "mitigation": "缓解措施", "owner": "负责人"}], "open_issues": ["待决问题"], "next_meeting": {"date": "下次会议日期或空", "agenda": "议程"}, "objectives": ["学习目标"], "knowledge_points": [{"title": "知识点名", "definition": "定义", "principle": "原理", "formula": "公式与单位", "example": "例子", "pitfall": "常见误区", "quote": "原文引用"}], "glossary": [{"term": "术语", "meaning": "说明"}], "qa": [{"question": "问题", "answer": "回答", "asker": "提问人", "at": "时间"}], "quiz": [{"question": "题目", "answer": "答案", "explanation": "解析"}], "assignments": ["课后作业"]}"#;
+const STEP2_JSON_SCHEMA: &str = r#"{"title": "会议标题", "date": "YYYY-MM-DD", "overview": "150-250字会议摘要：会议目的、主要结论、未决事项", "decisions": [{"content": "决策内容", "basis": "决策依据", "effective_date": "生效时间或空"}], "topics": [{"title": "议题名", "discussion": "讨论要点", "conclusion": "结论", "disagreement": "分歧点或空"}], "custom_sections": [{"heading": "章节名", "markdown": "正文"}], "risks": [{"description": "风险描述", "severity": "高/中/低", "mitigation": "缓解措施", "owner": "负责人"}], "open_issues": ["待决问题"], "next_meeting": {"date": "下次会议日期或空", "agenda": "议程"}, "objectives": ["学习目标"], "knowledge_points": [{"title": "知识点名", "definition": "定义", "principle": "原理", "formula": "公式与单位", "example": "例子", "pitfall": "常见误区"}], "glossary": [{"term": "术语", "meaning": "说明"}], "qa": [{"question": "问题", "answer": "回答", "asker": "提问人", "at": "时间"}], "quiz": [{"question": "题目", "answer": "答案", "explanation": "解析"}], "assignments": ["课后作业"]}"#;
 
 /// STEP2_JSON_SCHEMA 中的占位值；模型只回显 schema 时据此识别。
 const PLACEHOLDER_TITLE: &str = "会议标题";
@@ -354,7 +354,7 @@ fn step2_prompt(corrected_text: &str, template: &MinutesTemplate) -> String {
          ## 原始文本\n{corrected_text}\n\n\
          写作要求（按顺序完成）：\n\
          1. **会议摘要**（overview）：{}，让未参会者读完就知道这场会解决了什么、还差什么。\n\
-         2. **会议标题**（title，10-20 字概括核心目的）与**会议日期**（date，YYYY-MM-DD）。\n\
+         2. **会议标题**（title，10-20 字概括核心目的）与**会议日期**（date，YYYY-MM-DD；原文没写日期就留空字符串，不要推测）。\n\
          3. **分议题**（topics）：每个议题的讨论要点、结论、分歧点各 80-150 字，写清前因后果与判断依据。\n\
          4. **决策**（decisions）：只记录会上明确拍板或分工的事项，写清内容、依据、生效时间。\n\
          5. **风险与阻碍**（risks）：影响目标达成的问题，附严重度、缓解措施、负责人。\n\
@@ -369,12 +369,11 @@ fn step2_prompt(corrected_text: &str, template: &MinutesTemplate) -> String {
             "\n**培训模板字段要求**：\n\
              - 学习目标（objectives）：≤5 条；\n\
              - 知识点（knowledge_points）：≤12 条，按概念层级组织，每个知识点给定义、原理、\
-             公式（含单位）、例子、常见误区、原文引用（quote 取原文中最能支撑该知识点、且语义\
-             可读的一句，≤60 字，不受上文 15 字复述限制；可修正明显识别错字，但不得改写句意；\
-             若原文中没有语义可读的句子，quote 留空字符串，不要硬凑）；\n\
+             公式（含单位；该知识点没有公式就留空字符串，不要写「无统一公式」）、例子、常见误区；\n\
              - 术语表（glossary）：≤15 条；\n\
-             - 课堂问答（qa）：≤10 条，只记录学员提出的问题（asker 必须是学员角色名，如「学员1」）；\
-             讲师的自问自答、设问不记录；无法确定提问人时 asker 留空；question 与 answer 成对，\
+             - 课堂问答（qa）：通读全文，把学员的每一次提问都记录下来（通常 5-10 条，最多 10 条）；\
+             只记录非讲师提出的问题（讲师的自问自答、设问不记录）；\
+             asker 填该行角色名，角色为「其他」时填「学员」，无法确定时留空；question 与 answer 成对，\
              尽量记录时间；\n\
              - 自测题（quiz）：输出空数组，稍后单独生成；\n\
              - 课后作业（assignments）：≤6 条；\n\
@@ -888,10 +887,7 @@ mod tests {
         assert!(prompt.contains("术语表（glossary）：≤15 条"));
         assert!(prompt.contains("学习目标（objectives）：≤5 条"));
         assert!(prompt.contains("课后作业（assignments）：≤6 条"));
-        assert!(prompt.contains("语义可读"));
-        assert!(prompt.contains("quote 留空字符串"));
-        assert!(prompt.contains("≤60 字"));
-        assert!(prompt.contains("只记录学员提出的问题"));
+        assert!(prompt.contains("只记录非讲师提出的问题"));
         assert!(prompt.contains("讲师的自问自答、设问不记录"));
         assert!(prompt.contains(
             "decisions、topics、risks、open_issues、next_meeting 一律输出空数组或 null"
