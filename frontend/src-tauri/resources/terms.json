@@ -378,6 +378,77 @@
         "新能源"
       ],
       "web_verifiable": true
+    },
+    "伏秒平衡": {
+      "correct": "伏秒平衡",
+      "aliases": [
+        "伏秒平衡",
+        "5秒平衡",
+        "五秒平衡"
+      ],
+      "context": [
+        "开关电源",
+        "电力电子"
+      ],
+      "web_verifiable": true,
+      "note": "ASR 常把「伏秒」识别成「5秒/五秒」"
+    },
+    "电荷平衡": {
+      "correct": "电荷平衡",
+      "aliases": [
+        "电荷平衡"
+      ],
+      "context": [
+        "开关电源",
+        "电力电子"
+      ],
+      "web_verifiable": true
+    },
+    "开关电源": {
+      "correct": "开关电源",
+      "aliases": [
+        "开关电源",
+        "开关店员"
+      ],
+      "context": [
+        "电力电子",
+        "电源设计"
+      ],
+      "web_verifiable": true
+    },
+    "反向恢复": {
+      "correct": "反向恢复",
+      "aliases": [
+        "反向恢复",
+        "反向恢服"
+      ],
+      "context": [
+        "二极管",
+        "开关电源"
+      ],
+      "web_verifiable": true
+    },
+    "占空比": {
+      "correct": "占空比",
+      "aliases": [
+        "占空比"
+      ],
+      "context": [
+        "开关电源"
+      ],
+      "web_verifiable": true
+    },
+    "降压变换器": {
+      "correct": "降压变换器",
+      "aliases": [
+        "降压变换器",
+        "降压电构"
+      ],
+      "context": [
+        "开关电源",
+        "Buck"
+      ],
+      "web_verifiable": true
     }
   },
   "产品名": {
