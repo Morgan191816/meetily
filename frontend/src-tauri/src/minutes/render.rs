@@ -114,7 +114,7 @@ pub fn render_minutes(
                 for spec in template.custom_sections {
                     if template.id == crate::minutes::templates::TRAINING_ID {
                         // 培训模板的章节来自专用数组，而不是模型自由发挥的 custom_sections
-                        render_training_section(&mut lines, spec.heading, draft);
+                        render_training_section(&mut lines, spec.heading, draft, &claim_map);
                     } else if let Some(custom) = draft
                         .custom_sections
                         .iter()
@@ -300,10 +300,29 @@ pub fn render_minutes(
             }
         }
     }
+    if template.id == crate::minutes::templates::TRAINING_ID {
+        for point in &draft.knowledge_points {
+            if point.title.is_empty() {
+                continue;
+            }
+            let key = point.claim_text();
+            if let Some(info) = claim_map.get(key.as_str()).copied() {
+                evidence.push(("知识点", info.claim.as_str(), info));
+            }
+        }
+        for pair in &draft.qa {
+            if pair.answer.is_empty() {
+                continue;
+            }
+            if let Some(info) = claim_map.get(pair.answer.as_str()).copied() {
+                evidence.push(("问答", info.claim.as_str(), info));
+            }
+        }
+    }
     if !evidence.is_empty() {
         lines.push("## 溯源出处".to_string());
         lines.push("<details>".to_string());
-        lines.push("<summary>决策与行动项的证据出处（点击查看）</summary>".to_string());
+        lines.push("<summary>声明项的原文依据（点击查看）</summary>".to_string());
         lines.push(String::new());
         lines.push("| 类型 | 声明 | 判定 | 置信度 | 原文依据 |".to_string());
         lines.push("|------|------|------|--------|----------|".to_string());
@@ -353,12 +372,17 @@ pub fn render_minutes(
 }
 
 /// 培训模板的章节分发；heading 与 templates.rs 的声明一致，空内容不输出标题。
-fn render_training_section(lines: &mut Vec<String>, heading: &str, draft: &MinutesDraft) {
+fn render_training_section(
+    lines: &mut Vec<String>,
+    heading: &str,
+    draft: &MinutesDraft,
+    claim_map: &HashMap<&str, &ClaimResult>,
+) {
     match heading {
         "知识框架" => render_knowledge_framework(lines, draft),
-        "知识点详解" => render_knowledge_details(lines, draft),
+        "知识点详解" => render_knowledge_details(lines, draft, claim_map),
         "术语表" => render_glossary(lines, draft),
-        "课堂问答" => render_qa(lines, draft),
+        "课堂问答" => render_qa(lines, draft, claim_map),
         "自测题" => render_quiz(lines, draft),
         "课后作业" => render_assignments(lines, draft),
         _ => {}
@@ -376,13 +400,26 @@ fn render_knowledge_framework(lines: &mut Vec<String>, draft: &MinutesDraft) {
     lines.push(String::new());
 }
 
-fn render_knowledge_details(lines: &mut Vec<String>, draft: &MinutesDraft) {
+fn render_knowledge_details(
+    lines: &mut Vec<String>,
+    draft: &MinutesDraft,
+    claim_map: &HashMap<&str, &ClaimResult>,
+) {
     if draft.knowledge_points.is_empty() {
         return;
     }
     lines.push("## 知识点详解".to_string());
     for point in &draft.knowledge_points {
-        lines.push(format!("### {}", point.title));
+        let info = claim_map.get(point.claim_text().as_str()).copied();
+        // 没有原文引用且原文也匹配不到 → 明确标「原文未提及」，不静默删除
+        let marker = if point.quote.is_empty()
+            && info.map_or(true, |result| result.verdict == Verdict::Unsupported)
+        {
+            "〔原文未提及〕"
+        } else {
+            verdict_marker(info)
+        };
+        lines.push(format!("### {}{}", point.title, marker));
         for (label, value) in [
             ("定义", &point.definition),
             ("原理", &point.principle),
@@ -414,14 +451,19 @@ fn render_glossary(lines: &mut Vec<String>, draft: &MinutesDraft) {
     lines.push(String::new());
 }
 
-fn render_qa(lines: &mut Vec<String>, draft: &MinutesDraft) {
+fn render_qa(
+    lines: &mut Vec<String>,
+    draft: &MinutesDraft,
+    claim_map: &HashMap<&str, &ClaimResult>,
+) {
     if draft.qa.is_empty() {
         return;
     }
     lines.push("## 课堂问答".to_string());
     for pair in &draft.qa {
+        let marker = verdict_marker(claim_map.get(pair.answer.as_str()).copied());
         lines.push(format!("**Q：** {}", pair.question));
-        lines.push(format!("**A：** {}", pair.answer));
+        lines.push(format!("**A：** {}{}", pair.answer, marker));
         let meta: Vec<&str> = [pair.asker.as_str(), pair.at.as_str()]
             .into_iter()
             .filter(|value| !value.is_empty())
@@ -538,9 +580,13 @@ mod tests {
     }
 
     fn claim(text: &str, verdict: Verdict) -> ClaimResult {
+        claim_of(text, ClaimKind::Decision, verdict)
+    }
+
+    fn claim_of(text: &str, kind: ClaimKind, verdict: Verdict) -> ClaimResult {
         ClaimResult {
             claim: text.to_string(),
-            kind: ClaimKind::Decision,
+            kind,
             verdict,
             confidence: Confidence::High,
             sources: vec!["会上确认华硕不落总灯已经结案了".to_string()],
@@ -645,6 +691,19 @@ mod tests {
         tasks: Vec<TaskItem>,
         template: &MinutesTemplate,
     ) -> MinutesDocument {
+        let claims = vec![
+            claim("华硕不落总灯已经结案", Verdict::Verified),
+            claim("跟进冯亚项目进度", Verdict::Unsupported),
+        ];
+        render_with_claims(draft, tasks, template, claims)
+    }
+
+    fn render_with_claims(
+        draft: MinutesDraft,
+        tasks: Vec<TaskItem>,
+        template: &MinutesTemplate,
+        claims: Vec<ClaimResult>,
+    ) -> MinutesDocument {
         let validation = ValidationOutcome {
             fixed_tasks: tasks,
             issues: Vec::new(),
@@ -655,10 +714,6 @@ mod tests {
                 changes: vec!["日期已归一化".to_string()],
             }],
         };
-        let claims = vec![
-            claim("华硕不落总灯已经结案", Verdict::Verified),
-            claim("跟进冯亚项目进度", Verdict::Unsupported),
-        ];
         render_minutes(
             &MinutesRenderInput {
                 title: "路灯会议".to_string(),
@@ -894,5 +949,105 @@ mod tests {
         assert!(!md.contains("## 课堂问答"));
         assert!(!md.contains("## 自测题"));
         assert!(!md.contains("## 课后作业"));
+    }
+
+    #[test]
+    fn knowledge_with_quote_and_verified_claim_gets_sourced_marker() {
+        let draft = MinutesDraft {
+            knowledge_points: vec![KnowledgePoint {
+                title: "梯度下降".to_string(),
+                definition: "沿负梯度方向迭代".to_string(),
+                quote: "我们沿负梯度走一步".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let claims = vec![claim_of(
+            "梯度下降：沿负梯度方向迭代",
+            ClaimKind::Knowledge,
+            Verdict::Verified,
+        )];
+        let md = render_with_claims(draft, Vec::new(), find("training"), claims).markdown;
+
+        assert!(md.contains("### 梯度下降〔已溯源〕"));
+        assert!(md.contains("> 原文：我们沿负梯度走一步"));
+    }
+
+    #[test]
+    fn knowledge_without_quote_or_match_is_marked_not_mentioned() {
+        let draft = MinutesDraft {
+            knowledge_points: vec![
+                KnowledgePoint {
+                    title: "学习率".to_string(),
+                    definition: "每次迭代的步长".to_string(),
+                    ..Default::default()
+                },
+                KnowledgePoint {
+                    title: "动量".to_string(),
+                    definition: "累积历史梯度".to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        // 第一条原文无匹配（unsupported），第二条根本没有 claim
+        let claims = vec![claim_of(
+            "学习率：每次迭代的步长",
+            ClaimKind::Knowledge,
+            Verdict::Unsupported,
+        )];
+        let md = render_with_claims(draft, Vec::new(), find("training"), claims).markdown;
+
+        assert!(md.contains("### 学习率〔原文未提及〕"));
+        assert!(md.contains("### 动量〔原文未提及〕"));
+        assert!(!md.contains("> 原文："), "无 quote 时不输出原文行");
+    }
+
+    #[test]
+    fn qa_answer_gets_verdict_marker_but_question_does_not() {
+        let draft = MinutesDraft {
+            qa: vec![QaPair {
+                question: "学习率太大怎么办？".to_string(),
+                answer: "减小学习率".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let claims = vec![claim_of("减小学习率", ClaimKind::Qa, Verdict::Verified)];
+        let md = render_with_claims(draft, Vec::new(), find("training"), claims).markdown;
+
+        assert!(md.contains("**Q：** 学习率太大怎么办？"));
+        assert!(md.contains("**A：** 减小学习率〔已溯源〕"));
+        assert!(!md.contains("学习率太大怎么办？〔"));
+    }
+
+    #[test]
+    fn training_evidence_appendix_includes_knowledge_and_qa_sources() {
+        let draft = MinutesDraft {
+            knowledge_points: vec![KnowledgePoint {
+                title: "梯度下降".to_string(),
+                definition: "沿负梯度方向迭代".to_string(),
+                ..Default::default()
+            }],
+            qa: vec![QaPair {
+                question: "学习率太大怎么办？".to_string(),
+                answer: "减小学习率".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let claims = vec![
+            claim_of(
+                "梯度下降：沿负梯度方向迭代",
+                ClaimKind::Knowledge,
+                Verdict::Verified,
+            ),
+            claim_of("减小学习率", ClaimKind::Qa, Verdict::Verified),
+        ];
+        let md = render_with_claims(draft, Vec::new(), find("training"), claims).markdown;
+
+        assert!(md.contains("## 溯源出处"));
+        assert!(md.contains("| 知识点 | 梯度下降：沿负梯度方向迭代 |"));
+        assert!(md.contains("| 问答 | 减小学习率 |"));
     }
 }

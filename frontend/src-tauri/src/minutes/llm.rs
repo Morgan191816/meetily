@@ -91,6 +91,13 @@ pub struct KnowledgePoint {
     pub quote: String,
 }
 
+impl KnowledgePoint {
+    /// 溯源声明的规范文本；编排与渲染必须用同一格式，否则查不到 verdict。
+    pub fn claim_text(&self) -> String {
+        format!("{}：{}", self.title, self.definition)
+    }
+}
+
 /// 术语表条目；`term` 为必填。
 #[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]

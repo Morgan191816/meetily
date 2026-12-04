@@ -212,7 +212,7 @@ pub async fn run_minutes_with_progress(
     })
 }
 
-/// S1：决策内容 → 风险描述 → 任务名，各自单 kind 校验后按顺序合并。
+/// S1：决策内容 → 风险描述 → 任务名 → 知识点 → 问答，各自单 kind 校验后按顺序合并。
 ///
 /// 合并后再按 verdict 稳定分组（verified → inferred → unsupported，组内保持原序）：
 /// Python `_build_claim_map` 先拼三组再逐条赋 map，同文本跨类时后写覆盖。
@@ -234,9 +234,24 @@ fn build_claims(draft: &MinutesDraft, tasks: &[TaskItem], source: &str) -> Vec<C
         .filter(|name| !name.is_empty())
         .collect();
 
+    let knowledge: Vec<String> = draft
+        .knowledge_points
+        .iter()
+        .filter(|point| !point.title.is_empty())
+        .map(|point| point.claim_text())
+        .collect();
+    let qa_answers: Vec<String> = draft
+        .qa
+        .iter()
+        .map(|pair| pair.answer.clone())
+        .filter(|answer| !answer.is_empty())
+        .collect();
+
     let mut claims = verify_claims(&decisions, source, ClaimKind::Decision);
     claims.extend(verify_claims(&risks, source, ClaimKind::Risk));
     claims.extend(verify_claims(&task_names, source, ClaimKind::Task));
+    claims.extend(verify_claims(&knowledge, source, ClaimKind::Knowledge));
+    claims.extend(verify_claims(&qa_answers, source, ClaimKind::Qa));
     claims.sort_by_key(|claim| match claim.verdict {
         Verdict::Verified => 0,
         Verdict::Inferred => 1,
@@ -297,7 +312,7 @@ fn ensure_not_cancelled(cancel: Option<&CancellationToken>) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::minutes::llm::{Decision, Risk};
+    use crate::minutes::llm::{Decision, KnowledgePoint, QaPair, Risk};
 
     fn today() -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, 8, 4).unwrap()
@@ -586,6 +601,54 @@ mod tests {
             minutes.markdown
         );
         assert!(minutes.markdown.contains("- 预算审批〔推论〕"));
+    }
+
+    #[test]
+    fn claims_include_knowledge_and_qa() {
+        let draft = MinutesDraft {
+            knowledge_points: vec![KnowledgePoint {
+                title: "梯度下降".to_string(),
+                definition: "沿负梯度方向迭代".to_string(),
+                ..Default::default()
+            }],
+            qa: vec![QaPair {
+                question: "学习率太大怎么办？".to_string(),
+                answer: "减小学习率".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let source = "我们沿负梯度方向迭代。讲师说：减小学习率。";
+        let claims = build_claims(&draft, &[], source);
+
+        let knowledge = claims
+            .iter()
+            .find(|claim| claim.kind == ClaimKind::Knowledge)
+            .expect("应包含知识点声明");
+        assert_eq!(knowledge.claim, "梯度下降：沿负梯度方向迭代");
+        assert_eq!(knowledge.verdict, Verdict::Verified);
+
+        let qa = claims
+            .iter()
+            .find(|claim| claim.kind == ClaimKind::Qa)
+            .expect("应包含问答声明");
+        assert_eq!(qa.claim, "减小学习率");
+        assert_eq!(qa.verdict, Verdict::Verified);
+    }
+
+    #[test]
+    fn knowledge_claim_without_source_match_is_unsupported() {
+        let draft = MinutesDraft {
+            knowledge_points: vec![KnowledgePoint {
+                title: "梯度下降".to_string(),
+                definition: "沿负梯度方向迭代".to_string(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let claims = build_claims(&draft, &[], "今天天气很好，我们开始上课。");
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].verdict, Verdict::Unsupported);
     }
 
     #[test]

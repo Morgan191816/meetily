@@ -59,6 +59,10 @@ pub enum ClaimKind {
     Decision,
     Task,
     Risk,
+    /// 培训模板的知识点（标题+定义）；判定走 risk 分支。
+    Knowledge,
+    /// 培训模板的课堂问答（回答）；判定走 risk 分支。
+    Qa,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -134,7 +138,8 @@ fn triggers_for(kind: ClaimKind) -> &'static [&'static str] {
     match kind {
         ClaimKind::Decision => DECISION_TRIGGERS,
         ClaimKind::Task => TASK_TRIGGERS,
-        ClaimKind::Risk => RISK_TRIGGERS,
+        // 知识点/问答与风险共用同一档判定，trigger 仅影响 decision/task 分支。
+        ClaimKind::Risk | ClaimKind::Knowledge | ClaimKind::Qa => RISK_TRIGGERS,
     }
 }
 
@@ -229,7 +234,7 @@ fn judge(
                     )
                 }
             }
-            ClaimKind::Risk => {
+            ClaimKind::Risk | ClaimKind::Knowledge | ClaimKind::Qa => {
                 if match_ratio >= 0.3 {
                     (
                         Verdict::Verified,

@@ -79,6 +79,14 @@ fn format_traceability_report(trace: &[ClaimResult]) -> String {
             unsupported.len()
         ),
         format!(
+            "- 声明类型：决策 {} | 风险 {} | 行动项 {} | 知识点 {} | 问答 {}",
+            count_kind(trace, ClaimKind::Decision),
+            count_kind(trace, ClaimKind::Risk),
+            count_kind(trace, ClaimKind::Task),
+            count_kind(trace, ClaimKind::Knowledge),
+            count_kind(trace, ClaimKind::Qa)
+        ),
+        format!(
             "- **总体: {}**",
             if unsupported.is_empty() {
                 "✅ 全部可溯源"
@@ -219,7 +227,13 @@ fn kind_label(kind: ClaimKind) -> &'static str {
         ClaimKind::Decision => "决策",
         ClaimKind::Task => "行动项",
         ClaimKind::Risk => "风险",
+        ClaimKind::Knowledge => "知识点",
+        ClaimKind::Qa => "问答",
     }
+}
+
+fn count_kind(trace: &[ClaimResult], kind: ClaimKind) -> usize {
+    trace.iter().filter(|result| result.kind == kind).count()
 }
 
 fn confidence_label(confidence: Confidence) -> &'static str {
@@ -292,6 +306,33 @@ mod tests {
         );
         assert!(md.contains("已验证: 1"));
         assert!(md.contains("无依据: 1"));
+    }
+
+    #[test]
+    fn traceability_report_labels_knowledge_and_qa_claims() {
+        let trace = vec![
+            ClaimResult {
+                claim: "梯度下降：沿负梯度方向迭代".to_string(),
+                kind: ClaimKind::Knowledge,
+                verdict: Verdict::Verified,
+                confidence: Confidence::Medium,
+                sources: vec!["我们沿负梯度方向迭代".to_string()],
+                reason: String::new(),
+            },
+            ClaimResult {
+                claim: "减小学习率".to_string(),
+                kind: ClaimKind::Qa,
+                verdict: Verdict::Verified,
+                confidence: Confidence::Medium,
+                sources: vec!["减小学习率".to_string()],
+                reason: String::new(),
+            },
+        ];
+        let md = render_quality_report(&trace, &empty_validation(), &[], None);
+
+        assert!(md.contains("- 声明类型：决策 0 | 风险 0 | 行动项 0 | 知识点 1 | 问答 1"));
+        assert!(md.contains("| 知识点 | 梯度下降：沿负梯度方向迭代 |"));
+        assert!(md.contains("| 问答 | 减小学习率 |"));
     }
 
     #[test]
